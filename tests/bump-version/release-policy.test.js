@@ -329,6 +329,7 @@ test('source policy accepts source-only commits and unusual filenames', (t) =>
   assert.equal(result.base, base);
   assert.equal(result.head, head);
   assert.deepEqual(result.commits, [head]);
+  assert.deepEqual(releaseRange(f.repositoryRoot).paths, [unusual]);
   const cli = spawnSync(process.execPath, [
     path.join(checkoutRoot, 'scripts/check-source-policy.js'),
     '--base', base,
@@ -339,6 +340,40 @@ test('source policy accepts source-only commits and unusual filenames', (t) =>
   });
   assert.equal(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, /Source policy passed/);
+});
+
+for (const field of ['GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'])
+{
+  for (const [kind, date] of [
+    ['instant', '2000-01-01T00:00:00-08:00'],
+    ['offset', '2000-01-01T07:59:00+00:00'],
+  ])
+  {
+    test(`source policy rejects an intermediate commit with the wrong ${field} ${kind}`, (t) =>
+    {
+      const f = fixture(t);
+      f.environment[field] = date;
+      const bad = f.source('one.md', 'one', 'intermediate');
+      f.environment[field] = FIXED_DATE;
+      const head = f.source('two.md', 'two', 'correct tip');
+      const rejected = (error) => error.code === 'SOURCE_TIMESTAMP_MISMATCH' && error.condition.includes(bad);
+      assert.throws(() => validateIncomingChanges(f.repositoryRoot, { base: f.legacyRelease, head }), rejected);
+      assert.throws(() => inspectPublication(f.repositoryRoot, { head, workflowSha: head, runId: '19' }), rejected);
+      assert.deepEqual(validateIncomingChanges(f.repositoryRoot, { base: bad, head }).commits, [head]);
+    });
+  }
+}
+
+test('release range handles a root and an empty subject without losing record boundaries', (t) =>
+{
+  const f = fixture(t);
+  const root = f.git('rev-parse', `${f.legacyRelease}^`);
+  f.git('checkout', '--detach', root);
+  f.git('commit', '--allow-empty', '--allow-empty-message', '-m', '');
+  const range = releaseRange(f.repositoryRoot);
+  assert.deepEqual(range.commits, [f.git('rev-parse', 'HEAD'), root]);
+  assert.deepEqual(range.subjects, ['', 'initial published state']);
+  assert.deepEqual(range.paths, f.git('ls-tree', '-r', '--name-only', root).split('\n'));
 });
 
 test('source policy rejects protected edits even when a later commit restores the final pair', (t) =>
@@ -384,6 +419,11 @@ test('release derivation includes merged subjects, mode changes, merge resolutio
   const range = releaseRange(f.repositoryRoot, { requireAnchor: true });
   assert.equal(range.level, 'minor');
   assert.ok(range.commits.includes(feature));
+  assert.deepEqual(range.commits, f.git('rev-list', '--topo-order', 'HEAD', `^${f.legacyRelease}`).split('\n'));
+  assert.deepEqual(validateIncomingChanges(f.repositoryRoot, { base: f.legacyRelease, head: 'HEAD' }).commits,
+    range.commits.toReversed());
+  assert.equal(range.paths.filter((name) => name === 'notes.md').length, 2);
+  assert.equal(range.paths.filter((name) => name === 'main.md').length, 1);
   assert.ok(range.paths.includes('src/harness/shared/node/example.ts'));
   assert.ok(range.paths.includes('src/harness/shared/node/resolution.ts'));
 });
@@ -421,10 +461,13 @@ test('PR integration may inherit a newer base release than the source branch', (
   f.git('checkout', '-q', 'main');
   f.publish('1.0.2');
   const base = f.commit('chore: bump version to 1.0.2');
+  f.environment.GIT_COMMITTER_DATE = '2026-10-25T21:21:34-07:00';
   f.git('merge', '--no-ff', 'feature', '-m', 'integration');
   const integration = f.git('rev-parse', 'HEAD');
   const result = validateIncomingChanges(f.repositoryRoot, { base, head, integration });
   assert.equal(result.integration, integration);
+  assert.equal(policyCode(() => validateIncomingChanges(f.repositoryRoot, { base, head: integration })),
+    'SOURCE_TIMESTAMP_MISMATCH');
   assert.deepEqual(result.commits, [head]);
 });
 

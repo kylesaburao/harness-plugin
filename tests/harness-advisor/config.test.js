@@ -83,6 +83,40 @@ test('CLI mutations preserve unrelated routes, serialize sparsely, and avoid no-
   assert.deepEqual(JSON.parse(fs.readFileSync(f.file)), emptyConfig());
 });
 
+test('preview, mutation and no-op report the same order as the published configuration', t => {
+  const f = fixture(t);
+  const run = (...args) => {
+    const result = f.invoke(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  run('set-default', '--host', 'codex', '--advisor', 'sol');
+  const args = ['set-default', '--host', 'claude', '--advisor', 'opus'];
+  const preview = run(...args, '--preflight');
+  const saved = run(...args).result;
+  const persisted = JSON.parse(fs.readFileSync(f.file));
+  assert.deepEqual(persisted.defaults.map(entry => entry.host), ['claude', 'codex']);
+  assert.deepEqual(saved.config, persisted);
+  assert.deepEqual(preview.config, persisted);
+  const repeated = run(...args).result;
+  assert.equal(repeated.changed, false);
+  assert.deepEqual(repeated.config, persisted);
+});
+
+test('an obstructed configuration parent calls for directory repair, not lock removal', t => {
+  const f = fixture(t);
+  const parent = path.dirname(f.file);
+  fs.mkdirSync(path.dirname(parent));
+  fs.writeFileSync(parent, 'preserve');
+  const result = f.invoke('set-default', '--host', 'codex', '--advisor', 'sol');
+  assert.equal(result.status, 2);
+  const { error } = JSON.parse(result.stderr);
+  assert.equal(error.code, 'config_lock_failed');
+  assert.ok(error.remedy.includes(parent));
+  assert.doesNotMatch(error.remedy, /rmdir/);
+  assert.equal(fs.readFileSync(parent, 'utf8'), 'preserve');
+});
+
 test('invalid schema and exact model IDs fail before writing, bad args precede config reads', t => {
   const f = fixture(t);
   fs.mkdirSync(path.dirname(f.file), { recursive: true });
@@ -188,23 +222,40 @@ test('publication failure preserves configuration and cleans staging and lock', 
   assert.deepEqual(fs.readdirSync(path.dirname(f.file)), ['config.json']);
 });
 
-test('lock cleanup failure reports possible publication and manual recovery', t => {
-  const f = fixture(t);
-  const result = spawnSync(process.execPath, ['-e', `
-    require('node:os').homedir = () => process.argv[1];
-    const fs = require('node:fs');
-    const remove = fs.rmdirSync;
-    fs.rmdirSync = (target, ...args) => {
-      if (String(target).endsWith('config.json.lock')) throw new Error('injected cleanup failure');
-      return remove(target, ...args);
-    };
-    process.exitCode = require(process.argv[2]).main(['set-default', '--host', 'codex', '--advisor', 'sol', '--json']);
-  `, f.home, script], { encoding: 'utf8' });
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, '');
-  const error = JSON.parse(result.stderr).error;
-  assert.equal(error.code, 'config_lock_cleanup_failed');
-  assert.match(error.condition, /may already be published/);
-  assert.ok(error.remedy.includes(f.file + '.lock'));
-  assert.equal(JSON.parse(fs.readFileSync(f.file)).defaults[0].advisor, 'sol');
-});
+for (const scenario of ['save', 'no-op', 'write failure', 'invalid config']) {
+  test(`lock cleanup failure reports publication state and original cause after ${scenario}`, t => {
+    const f = fixture(t);
+    const initial = scenario === 'no-op' ? 'sol' : 'astra';
+    assert.equal(f.invoke('set-default', '--host', 'codex', '--advisor', initial).status, 0);
+    if (scenario === 'invalid config') fs.writeFileSync(f.file, '{broken');
+    const before = fs.readFileSync(f.file, 'utf8');
+    const result = spawnSync(process.execPath, ['-e', `
+      require('node:os').homedir = () => process.argv[1];
+      const fs = require('node:fs');
+      if (process.argv[3] === 'write failure') {
+        fs.renameSync = () => { throw new Error('injected publication failure'); };
+      }
+      const remove = fs.rmdirSync;
+      fs.rmdirSync = (target, ...args) => {
+        if (String(target).endsWith('config.json.lock')) throw new Error('injected cleanup failure');
+        return remove(target, ...args);
+      };
+      process.exitCode = require(process.argv[2]).main(['set-default', '--host', 'codex', '--advisor', 'sol', '--json']);
+    `, f.home, script, scenario], { encoding: 'utf8' });
+    assert.equal(result.status, scenario === 'save' || scenario === 'write failure' ? 1 : 2);
+    assert.equal(result.stdout, '');
+    const error = JSON.parse(result.stderr).error;
+    assert.equal(error.code, 'config_lock_cleanup_failed');
+    assert.match(error.condition, /injected cleanup failure/);
+    assert.ok(error.remedy.includes(f.file + '.lock'));
+    if (scenario === 'save') {
+      assert.match(error.condition, /configuration was saved/);
+      assert.equal(JSON.parse(fs.readFileSync(f.file)).defaults[0].advisor, 'sol');
+    } else {
+      assert.match(error.condition, /configuration was not saved/);
+      assert.equal(fs.readFileSync(f.file, 'utf8'), before);
+    }
+    if (scenario === 'write failure') assert.match(error.condition, /config_write_failed: injected publication failure/);
+    if (scenario === 'invalid config') assert.match(error.condition, /config_read_failed: Cannot read Advisor config/);
+  });
+}

@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { build } = require('./build');
 const { spawnSync } = require('node:child_process');
 const { buildSetupPlan, runCommandPlan } = require('./run-tests');
 const { DEFAULT_TARGET, artifactRoot, parseCommandLine, validateTarget } = require('./artifact-paths');
@@ -80,7 +81,7 @@ function main(argv)
   {
     process.stdout.write(`Usage: npm run test:setup [-- [--target development|distribution] [--check | --help]]
 Prepare runtime dependencies for an already-built artifact (default: development).
-Pass setup options after npm's -- separator. --check only validates installed dependencies.
+Pass setup options after npm's -- separator. --check validates freshness and installed dependencies without installation.
 
 Examples:
   npm run test:setup
@@ -92,6 +93,16 @@ Examples:
     return 0;
   }
   const root = path.resolve(__dirname, '..');
+  // Both setup paths execute the selected helper, even when no install is needed.
+  try
+  {
+    build(root, { target: parsed.target, check: true });
+  }
+  catch (error)
+  {
+    process.stderr.write(`ERROR [build_failed]: ${error.message}\n`);
+    return 1;
+  }
   if (!parsed.check)
   {
     const selected = artifactRoot(root, parsed.target);

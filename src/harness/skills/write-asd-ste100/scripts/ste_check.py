@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import lru_cache
 import argparse
 import errno
@@ -139,6 +140,28 @@ def phrase_matchers(phrases: tuple[str, ...]) -> tuple[re.Pattern | None, tuple[
     return gate, patterns
 
 
+@dataclass(frozen=True)
+class PhraseMatchers:
+    protected_gate: re.Pattern | None
+    protected_patterns: tuple[re.Pattern, ...]
+    unapproved_gate: re.Pattern | None
+    unapproved_patterns: tuple[tuple[str, re.Pattern], ...]
+
+
+def prepare_phrases(approved_forms: dict, unapproved: dict, terms: dict) -> PhraseMatchers:
+    """Prepare the two masking passes once for this invocation's vocabulary."""
+    # Equal-length protected phrases can overlap. Break ties by spelling so
+    # the hash order of the union cannot affect which words remain visible.
+    protected = tuple(sorted(
+        {key for key in approved_forms if " " in key} | {key for key in terms if " " in key},
+        key=lambda key: (-len(key), key),
+    ))
+    # Unapproved ties retain dictionary order.
+    flagged = tuple(sorted((key for key in unapproved if " " in key), key=len, reverse=True))
+    gate, patterns = phrase_matchers(flagged)
+    return PhraseMatchers(*phrase_matchers(protected), gate, tuple(zip(flagged, patterns)))
+
+
 def position(newline_offsets: list[int], offset: int) -> Position:
     line = bisect_left(newline_offsets, offset)
     return {"offset": offset, "line": line, "column": offset - newline_offsets[line - 1]}
@@ -261,9 +284,12 @@ def check_file(
     unapproved: dict,
     terms: dict,
     report_unknown_terms: bool = True,
+    *,
+    phrases: PhraseMatchers | None = None,
 ) -> dict:
     return finalize(mode, collect_findings(
         text, mode, by_headword, approved_forms, unapproved, terms, report_unknown_terms,
+        phrases=phrases,
     ))
 
 
@@ -275,6 +301,8 @@ def collect_findings(
     unapproved: dict,
     terms: dict,
     report_unknown_terms: bool = True,
+    *,
+    phrases: PhraseMatchers | None = None,
 ) -> list[Finding]:
     newline_offsets = [-1] + [i for i, character in enumerate(text) if character == "\n"]
     masked = protect_markdown(text)
@@ -332,22 +360,17 @@ def collect_findings(
                 ))
 
     vocabulary_masked = mask_spans(masked, (match.span() for match in contraction_matches))
-    protected_phrases = tuple(sorted(
-        {key for key in approved_forms if " " in key} | {key for key in terms if " " in key},
-        key=len,
-        reverse=True,
-    ))
-    gate, patterns = phrase_matchers(protected_phrases)
-    if gate is not None and gate.search(vocabulary_masked):
-        for pattern in patterns:
+    if phrases is None:
+        phrases = prepare_phrases(approved_forms, unapproved, terms)
+    if phrases.protected_gate is not None and phrases.protected_gate.search(vocabulary_masked):
+        for pattern in phrases.protected_patterns:
             spans = [match.span() for match in pattern.finditer(vocabulary_masked)]
             if spans:
                 vocabulary_masked = mask_spans(vocabulary_masked, spans)
-    unapproved_phrases = tuple(sorted((key for key in unapproved if " " in key), key=len, reverse=True))
-    gate, patterns = phrase_matchers(unapproved_phrases)
-    if gate is None or not gate.search(vocabulary_masked):
+    patterns = phrases.unapproved_patterns
+    if phrases.unapproved_gate is None or not phrases.unapproved_gate.search(vocabulary_masked):
         patterns = ()
-    for phrase, pattern in zip(unapproved_phrases, patterns):
+    for phrase, pattern in patterns:
         matches = list(pattern.finditer(vocabulary_masked))
         if not matches:
             continue
@@ -495,6 +518,8 @@ def check_source(
     unapproved: dict,
     terms: dict,
     report_unknown_terms: bool = True,
+    *,
+    phrases: PhraseMatchers | None = None,
 ) -> dict:
     """Check each comment region on its own, then report in canonical-source positions.
 
@@ -503,9 +528,12 @@ def check_source(
     """
     newline_offsets = [-1] + [i for i, character in enumerate(text) if character == "\n"]
     findings: list[Finding] = []
+    if phrases is None:
+        phrases = prepare_phrases(approved_forms, unapproved, terms)
     for region in analysis.regions:
         for item in collect_findings(
             region.masked_text, mode, by_headword, approved_forms, unapproved, terms, report_unknown_terms,
+            phrases=phrases,
         ):
             start = item["source"]["start"]["offset"] + region.start
             end = item["source"]["end"]["offset"] + region.start
@@ -787,10 +815,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     report_unknown_terms = "asd" in layers
     vocabulary = (merged.by_headword, merged.approved_forms, merged.unapproved, terms)
+    phrases = prepare_phrases(merged.approved_forms, merged.unapproved, terms)
     results = [
-        (path, check_file(text, args.mode, *vocabulary, report_unknown_terms=report_unknown_terms)
+        (path, check_file(text, args.mode, *vocabulary, report_unknown_terms=report_unknown_terms, phrases=phrases)
          if analysis is None else
-         check_source(text, analysis, args.mode, *vocabulary, report_unknown_terms=report_unknown_terms))
+         check_source(text, analysis, args.mode, *vocabulary, report_unknown_terms=report_unknown_terms, phrases=phrases))
         for (path, text), analysis in zip(inputs, analyses)
     ]
     result = make_batch(args.mode, results)

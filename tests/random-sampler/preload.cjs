@@ -15,6 +15,14 @@ if (mode === 'import') registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 if (mode === 'read') process.stdin[Symbol.asyncIterator] = async function* () { throw new Error('injected read failure'); };
+if (mode === 'split') {
+  const chunks = process.stdin[Symbol.asyncIterator].bind(process.stdin);
+  process.stdin[Symbol.asyncIterator] = async function* () {
+    for await (const chunk of chunks()) {
+      for (const byte of chunk) yield Buffer.from([byte]);
+    }
+  };
+}
 crypto.randomInt = mode === 'missing' ? undefined : (...args) => {
   writeSync(3, JSON.stringify(args) + '\n');
   if (mode === 'throw') throw new Error('injected entropy failure');

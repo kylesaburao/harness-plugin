@@ -87,9 +87,21 @@ These hooks are local and bypassable, and fresh clones require explicit installa
 
 ## Commit timestamps
 
-Every commit in this repository, author and committer date alike, uses the fixed instant `1999-12-31T23:59:00-08:00`. Both dates must be set together: `git commit --date=` alone sets only the author date, and amend otherwise preserves the original author date.
+Set both the author and committer dates to `1999-12-31T23:59:00-08:00`, including the exact offset. `git commit --date=` alone sets only the author date, and amend otherwise preserves the original author date.
+
+Source validation checks every submitted commit reachable from the head and absent from the base (`head ^base`), including intermediate commits and real merges. It excludes the synthetic PR integration commit and history already in the base. Publication repeats this check from the latest validated release anchor. A later correctly dated commit cannot repair an earlier violation in that range.
+
+GitHub-created merges use current timestamps and will fail the push check even if the PR passed. Integrate locally on up-to-date `main` with a fast-forward of compliant commits or create a local merge with both dates set. Keep `main` as the first parent. For example, after fetching and reviewing a branch named `feature`, run the following on `main` before pushing.
+
+```sh
+date_for_git='1999-12-31T23:59:00-08:00'
+GIT_AUTHOR_DATE="$date_for_git" GIT_COMMITTER_DATE="$date_for_git" git merge --no-ff feature
+node scripts/check-source-policy.js --base origin/main --head HEAD
+```
+
+Correct unpublished commits before pushing. If a failing commit has reached shared history, stop publication and coordinate recovery before any rewrite.
 
 - CI exports `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` before its release commit.
-- Locally, `.githooks/post-commit` amends a newly created commit only when its timestamps differ. Its tree-preserving `--only --amend` does not absorb unrelated staged content from a partial commit, and the hook terminates when both timestamps already match.
+- Locally, `.githooks/post-commit` corrects either date or offset, including on empty commits. Its tree-preserving `--only --amend` leaves unrelated staged content intact.
 
 Hook configuration does not survive a fresh clone, so run the installation command again after cloning.

@@ -16,7 +16,7 @@ npm run test:setup
 
 The root `npm ci` step is separate from test setup. `npm run build` creates or refreshes `.build/harness/`. Setup first checks that this selected artifact is fresh, then installs the ASD-STE100 comment parser from the writer skill's lockfile into `~/.harness-plugin/write-asd-ste100/` and probes it with that skill's helper, creates `.venv`, installs `pypdfium2`, and initializes the existing user-level ASD-STE100 reference bundle. It does not build either artifact, install root dependencies, install host runtimes or media executables, or modify the published distribution.
 
-Use `npm run test:setup -- --check` to check prerequisites and selected-root dependency resolution without installing, initializing, or building. On Linux/WSL2, use [container setup](container.md), and keep Git operations on the host.
+Use `npm run test:setup -- --check` to verify freshness and dependency resolution without installing or initializing anything. Both setup modes compile a temporary candidate and compare it with the selected artifact before running any of its helpers. On Linux/WSL2, use [container setup](container.md), and keep Git operations on the host.
 
 ## Selecting the test artifact
 
@@ -52,7 +52,7 @@ On Linux/WSL2, after `./scripts/dev setup`:
 ./scripts/dev exec npm test
 ```
 
-The gate checks selected-artifact freshness and static validity before behavioral tests. One `build.js --check` stage does both: it compiles a candidate, compares it with the selected artifact, and validates that artifact. `npm run validate:build` remains available on its own for validation without a compile. It validates existing dependencies and does not install them. After all test processes finish, it removes the repository `.venv`; run setup before each complete gate. Pass `--keep-venv` (`npm test -- --keep-venv`) to keep it for focused Python or runtime-floor runs afterwards; run setup again before the next complete gate. The gate checks only that `pypdfium2` imports, so this removal makes each gate run against the environment that setup just built from `requirements-dev.txt`, not one left over from an earlier pin or manual installs. Parser dependencies and reference bundles under `~/.harness-plugin/` remain. A parent shell may still display `(.venv)` until deactivated or closed.
+The gate checks selected-artifact freshness and static validity before behavioral tests. The `setup-tests.js --check` stage does both in one build check: it compiles a candidate, compares it with the selected artifact, and validates that artifact. `npm run validate:build` remains available on its own for validation without a compile. It validates existing dependencies and does not install them. After all test processes finish, it removes the repository `.venv`; run setup before each complete gate. Pass `--keep-venv` (`npm test -- --keep-venv`) to keep it for focused Python or runtime-floor runs afterwards; run setup again before the next complete gate. The gate checks only that `pypdfium2` imports, so this removal makes each gate run against the environment that setup just built from `requirements-dev.txt`, not one left over from an earlier pin or manual installs. Parser dependencies and reference bundles under `~/.harness-plugin/` remain. A parent shell may still display `(.venv)` until deactivated or closed.
 
 Use `--skip-gif` for a partial gate that omits GIF tests and both converter preflights, as the hosted `verify` and release gates do; pull requests also run the complete gate in the repository image through the `gif` job described in [build.md](build.md). Report that exclusion. The hosted subset is not the complete local gate.
 
@@ -125,7 +125,7 @@ Each mode uses a temporary home, and an isolated `PATH` where tool presence woul
 
 ## Interpret results
 
-Prerequisites run first and stop the gate on failure. Python tests overlap the dedicated full GIF search, then remaining Node files share a process-isolated pool sized to available parallelism. Tests that change process-global state remain sequential within their files.
+Prerequisites run first and stop the gate on failure. Python discovery must find at least one test even if Node tests in the same group pass. Python tests overlap the dedicated full GIF search, then remaining Node files share a process-isolated pool sized to available parallelism. Tests that change process-global state remain sequential within their files.
 
 Test failures do not stop other groups. The terminal report includes wall time, concurrency, prerequisite timings, group counts and elapsed spans, aggregate counts, slow tests, and failure locations. Group spans overlap, so do not sum them. Excluded groups, groups that never started, and framework-skipped tests are distinct. No report files are written.
 

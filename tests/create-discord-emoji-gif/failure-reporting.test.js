@@ -15,7 +15,7 @@ for (const failed of [false, true]) {
       const fs = require('node:fs');
       const shared = require(${JSON.stringify(base + '/shared')});
       const { runConverter } = require(${JSON.stringify(base + '/converter-runner')});
-      shared.validateInput = () => {};
+      shared.validateInput = input => ({ input, inputPath: input });
       shared.inspectInput = async () => [];
       shared.checkGifskiPreflight = async () => ({ commands: { ffmpeg: 'unused', ffprobe: 'unused', gifski: 'unused', gifsicle: 'unused' } });
       shared.preflightError = () => null;
@@ -97,7 +97,7 @@ test('interruption with duplicate score waiters prevents publication and cleans 
     const fs=require('node:fs'),path=require('node:path');
     const shared=require(${JSON.stringify(base + '/shared')});
     const {runConverter}=require(${JSON.stringify(base + '/converter-runner')});
-    shared.validateInput=()=>{};shared.inspectInput=async()=>[];
+    shared.validateInput=input=>({ input, inputPath: input });shared.inspectInput=async()=>[];
     shared.checkGifskiPreflight=async()=>({commands:{ffmpeg:'unused',ffprobe:'unused',gifski:'unused'}});
     shared.preflightError=()=>null;
     shared.validateOutput=()=>({output:${JSON.stringify(output)}});
@@ -129,7 +129,7 @@ for (const cause of ['verification', 'rename']) for (const persistent of [false,
       const fs = require('node:fs'), path = require('node:path');
       const shared = require(${JSON.stringify(base + '/shared')});
       const { runConverter } = require(${JSON.stringify(base + '/converter-runner')});
-      shared.validateInput = () => {}; shared.inspectInput = async () => [];
+      shared.validateInput = input => ({ input, inputPath: input }); shared.inspectInput = async () => [];
       shared.checkGifskiPreflight = async () => ({ commands: { ffmpeg:'unused', ffprobe:'unused', gifski:'unused' } });
       shared.preflightError = () => null;
       shared.validateOutput = () => ({ output: ${JSON.stringify(output)} });

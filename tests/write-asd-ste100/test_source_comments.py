@@ -771,7 +771,8 @@ class SourceCliTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Imported helpers may report the physical spelling of a symlinked temp root.
+        self.root = Path(self.temporary.name).resolve()
         self.home = self.root / "home"
         self.home.mkdir()
         self.scripts = self.root / "skill" / "scripts"

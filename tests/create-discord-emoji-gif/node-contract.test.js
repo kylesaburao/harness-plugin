@@ -78,7 +78,7 @@ test('publication verifies a destination-local temporary file before rename', as
   fs.writeFileSync(output, 'old output');
   try {
     await assert.rejects(shared.publishVerified(source, output, 'test', async temporary => {
-      assert.equal(path.dirname(temporary), directory);
+      assert.equal(path.dirname(temporary), fs.realpathSync.native(directory));
       assert.equal(fs.readFileSync(temporary, 'utf8'), 'new output');
       throw new shared.RunError('verification_failed', 'forced verification failure', 'retry');
     }));
@@ -224,11 +224,63 @@ test('default output names use only the input filename extension', () => {
     for (const [name, stem] of [['clip', 'clip'], ['clip.mp4', 'clip'], ['clip.part.mov', 'clip.part'], ['.clip', '.clip']]) {
       const input = path.join(directory, name);
       fs.writeFileSync(input, 'input');
-      assert.equal(shared.validateOutput(input, undefined, 128).output, path.join(directory, `${stem}_128x128.gif`));
-      assert.equal(shared.validateOutput(input, path.join(directory, 'explicit.gif'), 128).output, path.join(directory, 'explicit.gif'));
-      assert.throws(() => shared.validateOutput(input, input, 128), { code: 'output_unusable' });
+      const validated = shared.validateInput(input);
+      assert.equal(shared.validateOutput(validated, undefined, 128).output, path.join(directory, `${stem}_128x128.gif`));
+      assert.equal(shared.validateOutput(validated, path.join(directory, 'explicit.gif'), 128).output, path.join(directory, 'explicit.gif'));
+      assert.throws(() => shared.validateOutput(validated, input, 128), { code: 'output_unusable' });
     }
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('output validation rejects filesystem aliases but accepts a distinct existing file', () => {
+  const directory = temporaryDirectory('gif-alias.');
+  try {
+    const input = path.join(directory, 'clip.gif');
+    const hardLink = path.join(directory, 'hard.gif');
+    const symlink = path.join(directory, 'symbolic.gif');
+    const other = path.join(directory, 'other.gif');
+    const alternateCase = path.join(directory, 'clip.GIF');
+    fs.writeFileSync(input, 'input');
+    fs.linkSync(input, hardLink);
+    fs.symlinkSync(input, symlink);
+    fs.copyFileSync(input, other);
+    const validated = shared.validateInput(input);
+    const aliases = [hardLink, symlink];
+    if (fs.existsSync(alternateCase)) aliases.push(alternateCase);
+    for (const alias of aliases) assert.throws(() => shared.validateOutput(validated, alias, 128), { code: 'output_unusable', exitCode: 2 });
+    assert.equal(shared.validateOutput(validated, other, 128).output, other);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('symlink traversal precedes parent traversal in input checks, default naming and publication', async t => {
+  const directory = temporaryDirectory('gif-parent.');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const other = path.join(directory, 'other');
+  const nested = path.join(other, 'nested');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.symlinkSync(nested, path.join(directory, 'link'));
+  const input = `${directory}/link/../clip.mov`;
+  const physical = path.join(other, 'clip.mov');
+  const lexical = path.join(directory, 'clip.mov');
+  fs.writeFileSync(physical, 'actual input');
+  fs.writeFileSync(lexical, 'different file');
+  const validated = shared.validateInput(input);
+  assert.equal(validated.input, input);
+  assert.equal(validated.inputPath, fs.realpathSync.native(physical));
+  const manager = { async runOwned(task, command, args) {
+    assert.ok(args.includes(fs.realpathSync.native(physical)), task);
+    return { code: 0, signal: null, stderr: '', stdout: '{"streams":[{"index":0}],"format":{"duration":"1"}}' };
+  } };
+  await shared.inspectInput(manager, { ffprobe: 'ffprobe', ffmpeg: 'ffmpeg' }, validated);
+  assert.throws(() => shared.validateOutput(validated, physical, 128), { code: 'output_unusable' });
+  const { output } = shared.validateOutput(validated, undefined, 128);
+  assert.equal(output, `${directory}/link/../clip_128x128.gif`);
+  await shared.publishVerified(physical, output, 'test', async temporary => {
+    assert.equal(path.dirname(temporary), fs.realpathSync.native(other));
+  });
+  assert.equal(fs.readFileSync(path.join(other, 'clip_128x128.gif'), 'utf8'), 'actual input');
+  assert.equal(fs.existsSync(path.join(directory, 'clip_128x128.gif')), false);
+  assert.equal(fs.readFileSync(lexical, 'utf8'), 'different file');
 });
 
 test('every ranking field wins independently of completion order', () => {

@@ -65,6 +65,18 @@ test('CLI requires parent native-absence attestation before dispatch', t => {
   assert.equal(fs.existsSync(f.log), false);
 });
 
+test('a relative PATH selects the same CLI for the probe and isolated consultation', t => {
+  const f = fixture(t);
+  const r = spawnSync(process.execPath, [script, ...f.valid, '--json'], {
+    cwd: f.root, encoding: 'utf8',
+    env: { ...process.env, PATH: 'bin', CLAUDE_CONFIG_DIR: f.home, ADVISOR_TEST_LOG: f.log },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(f.log + '.probes', 'utf8'), 'probe\n');
+  assert.equal(fs.readFileSync(f.log + '.calls', 'utf8'), 'call\n');
+  assert.notEqual(JSON.parse(fs.readFileSync(f.log)).cwd, f.root);
+});
+
 test('Claude CLI applies per-call profile, fresh input, tool restrictions, and no recursion', t => {
   const f = fixture(t);
   let r = f.invoke(['--native-absent', '--preflight']);
@@ -120,10 +132,7 @@ for (const [variable, diagnosis] of [
 
 test('missing and empty canonical contract fail before CLI dispatch with reinstall remedy', t => {
   const f = fixture(t);
-  const copy = path.join(f.root, 'skill/scripts/claude-advisor.js');
-  const missing = path.join(f.root, 'skill/references/contract.md');
-  fs.mkdirSync(path.dirname(copy), { recursive: true });
-  fs.copyFileSync(script, copy);
+  const { copy, contractFile: missing } = isolatedAdapter(f);
   for (const empty of [false, true]) {
     if (empty) {
       fs.mkdirSync(path.dirname(missing));
@@ -195,9 +204,12 @@ function noInspection(report) {
   assert.equal(Object.hasOwn(report, 'observations'), false);
 }
 function isolatedAdapter(f) {
-  const copy = path.join(f.root, "skill's files/scripts/claude-advisor.js");
+  const copy = path.join(f.root, "skills/skill's files/scripts/claude-advisor.js");
   fs.mkdirSync(path.dirname(copy), { recursive: true });
   fs.copyFileSync(script, copy);
+  const resolver = 'shared/node/resolve-command.js';
+  fs.mkdirSync(path.join(f.root, path.dirname(resolver)), { recursive: true });
+  fs.copyFileSync(require('../helpers/plugin-paths').artifactPath(resolver), path.join(f.root, resolver));
   return { copy, contractFile: path.resolve(path.dirname(copy), '../references/contract.md') };
 }
 

@@ -132,6 +132,19 @@ test('interruption during full search cancels active work and leaves the pool un
   assert.throws(() => process.kill(Number(fs.readFileSync(path.join(f.root, 'test-pid'))), 0), { code: 'ESRCH' });
 });
 
+test('empty Python discovery fails even when Node tests pass in the same group', async t => {
+  const f = fixture(t);
+  f.write('python/non_test.py', '');
+  const passing = f.write('tests/write-asd-ste100/ok.test.js', "require('node:test')('ok', () => {});");
+  const status = await runGate({
+    root: f.root, prerequisites: [], groups: { 'write-asd-ste100': [passing] },
+    python: { command: python, args: [pythonAdapter, 'python'] },
+  }, f.options);
+  assert.equal(status, 1, f.output());
+  assert.match(f.output(), /No Python tests discovered in python/);
+  assert.match(f.output(), /Failed \| write-asd-ste100 \| 1 passed/);
+});
+
 test('Python subtests and expected failures count each test once', async t => {
   const f = fixture(t);
   f.write('python/test_sample.py', `import unittest\nclass Sample(unittest.TestCase):\n def test_subtests(self):\n  for n in range(2):\n   with self.subTest(n=n): self.fail('subtest failure')\n @unittest.expectedFailure\n def test_expected(self): self.fail('expected')\n @unittest.expectedFailure\n def test_unexpected(self): pass\n`);

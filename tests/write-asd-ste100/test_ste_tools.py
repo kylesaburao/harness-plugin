@@ -594,6 +594,28 @@ class ReadinessValidationTests(unittest.TestCase):
             self.assertEqual(rows, list(read_jsonl(dictionary_path)))
             self.assertEqual(load_dictionary(rows=rows), load_dictionary(dictionary_path))
 
+    def test_lookup_falls_back_only_when_no_headword_matches_the_requested_part(self):
+        import ste_lookup
+
+        rows = [
+            entry("completed", "COMPLETED", "approved", "adj", ["COMPLETED"], 1, "2-1-C1"),
+            entry("complete", "COMPLETE", "approved", "v", ["COMPLETE", "COMPLETED"], 1, "2-1-C1"),
+        ]
+        for options, expected in [
+            ([], ["completed"]),
+            (["--part-of-speech", "adj"], ["completed"]),
+            (["--part-of-speech", "v"], ["complete"]),
+            (["--part-of-speech", "n"], []),
+        ]:
+            with self.subTest(options=options), mock.patch.object(
+                ste_lookup, "ensure_references_loaded", return_value=({}, rows)
+            ), mock.patch.object(ste_lookup, "load_software_terms", return_value=[]), mock.patch(
+                "sys.stdout", new_callable=io.StringIO
+            ) as stdout:
+                status = ste_lookup.main(["completed", *options, "--json"])
+                self.assertEqual(status, 0 if expected else 1)
+                self.assertEqual([row["headword"] for row in run_result(stdout.getvalue())["matches"]], expected)
+
     def test_ste_lookup_reads_the_dictionary_once(self):
         import ste_lookup
 
@@ -1188,13 +1210,16 @@ class BatchOrchestrationTests(unittest.TestCase):
                 ste_check, "load_software_terms", return_value=[]
             ) as software, mock.patch.object(ste_check, "load_terms", return_value={}) as terms, mock.patch.object(
                 ste_check, "check_file", return_value=result
-            ) as analyze, mock.patch("sys.stdout", new_callable=io.StringIO):
+            ) as analyze, mock.patch.object(
+                ste_check, "prepare_phrases", wraps=ste_check.prepare_phrases
+            ) as prepare, mock.patch("sys.stdout", new_callable=io.StringIO):
                 status = ste_check.main([str(first), str(second), "--mode", "procedural", "--json"])
         self.assertEqual(status, 0)
         ready.assert_called_once_with()
         dictionary.assert_called_once_with(rows=rows)
         software.assert_called_once_with()
         terms.assert_called_once_with(None)
+        prepare.assert_called_once()
         self.assertEqual(analyze.call_count, 2)
 
     def test_input_failures_prevent_analysis_and_dependency_loading(self):
@@ -1843,6 +1868,37 @@ class PhrasePassTests(unittest.TestCase):
         unapproved = {"the": [phrase_record("the", ste_data.SOURCE_ASD)]}
         result = check_file("Use the foo bar baz.", "procedural", {}, {"use": [{}]}, unapproved, terms)
         self.assertEqual(self.phrase_findings(result), [("unapproved_word", "the", 4)])
+
+    def test_equal_length_protected_phrases_break_ties_by_spelling_across_hash_seeds(self):
+        program = """
+from ste_check import check_file
+terms = {"red box": {}, "box lid": {}}
+result = check_file("Red box lid.", "mixed", {}, {}, {}, terms)
+print([item["source"]["text"] for item in result["findings"]])
+"""
+        for seed in ("1", "2", "3", "4"):
+            with self.subTest(seed=seed):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", program], cwd=SCRIPTS, check=True, capture_output=True,
+                    text=True, env={**os.environ, "PYTHONHASHSEED": seed},
+                )
+                self.assertEqual(result.stdout.strip(), "['Red']")
+
+    def test_source_regions_reuse_phrases_without_sharing_masks(self):
+        from ste_source import AnalysisRegion, SourceAnalysis
+
+        text = "# get to\nx = 1\n# get to"
+        phrase = "get to"
+        regions = tuple(AnalysisRegion(start, start + len(phrase), phrase) for start in (2, 17))
+        analysis = SourceAnalysis("python", 2, regions, ())
+        unapproved = {"get to": [phrase_record("get to", ste_data.SOURCE_ASD)]}
+        with mock.patch.object(ste_check, "prepare_phrases", wraps=ste_check.prepare_phrases) as prepare:
+            result = ste_check.check_source(text, analysis, "mixed", {}, {}, unapproved, {})
+        prepare.assert_called_once()
+        self.assertEqual(self.phrase_findings(result), [
+            ("unapproved_expression", "get to", 2),
+            ("unapproved_expression", "get to", 17),
+        ])
 
     def test_text_without_phrases_skips_the_pass_with_the_same_findings(self):
         unapproved = {"get to": [phrase_record("get to", ste_data.SOURCE_ASD)]}

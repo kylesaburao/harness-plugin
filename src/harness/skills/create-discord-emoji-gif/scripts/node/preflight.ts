@@ -75,7 +75,7 @@ async function checkCommonPreflight(manager: ProcessManager, backend: GifBackend
   }
   if (commands.ffmpeg) {
     const groups: Array<[string, string[]]> = [
-      ['filter', backend === 'gifski' ? ['fps', 'scale', 'format', 'setpts', 'libvmaf'] : ['fps', 'scale', 'format', 'palettegen', 'paletteuse', 'setpts', 'libvmaf']],
+      ['filter', backend === 'gifski' ? ['fps', 'scale', 'format', 'setpts', 'libvmaf'] : ['fps', 'scale', 'format', 'split', 'palettegen', 'paletteuse', 'setpts', 'libvmaf']],
       ['encoder', backend === 'gifski' ? ['rawvideo', 'ffv1'] : ['rawvideo', 'ffv1', 'gif']],
       ['decoder', backend === 'gifski' ? ['rawvideo', 'ffv1', 'gif'] : ['rawvideo', 'ffv1', 'gif']],
       ['muxer', backend === 'gifski' ? ['yuv4mpegpipe', 'matroska', 'null'] : ['nut', 'matroska', 'gif', 'null']],

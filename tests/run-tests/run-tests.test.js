@@ -218,7 +218,6 @@ test('setup is separate from the prerequisite plan, and test groups are discover
   // suite are passed to runGate separately, so nothing here is built and then filtered out.
   assert.deepEqual(labels, [
     'validate test prerequisites',
-    'verify selected artifact',
     'validate ASD-STE100 references',
     'preflight GIF converter (gifski)',
     'preflight GIF converter (gifsicle)',
@@ -229,33 +228,17 @@ test('setup is separate from the prerequisite plan, and test groups are discover
     wake: [path.join('tests', 'wake', 'wake.test.js')],
   });
 
-  // build.js --check already runs validateArtifact on the selected tree, so the gate
-  // compiles and validates once instead of repeating validate-dist.js.
+  // setup-tests.js --check owns freshness and validation for the whole gate.
   const plan = buildPrerequisitePlan(root, false);
   assert.equal(plan.some(stage => stage.args.includes('scripts/validate-dist.js')), false);
-  assert.equal(plan.filter(stage => stage.args.includes('scripts/build.js')).length, 1);
+  assert.equal(plan.filter(stage => stage.args.includes('scripts/setup-tests.js') && stage.args.includes('--check')).length, 1);
+  assert.equal(plan.some(stage => stage.args.includes('scripts/build.js')), false);
 
   assert.deepEqual(buildPrerequisitePlan(root, true).map(({ label }) => label), [
     'validate test prerequisites',
-    'verify selected artifact',
     'validate ASD-STE100 references',
   ]);
   assert.deepEqual(Object.keys(buildNodeTestGroups(root, true)), ['backup', 'wake']);
-});
-
-test('setup freshness failure stops before runtime dependency installation or initialization', () => {
-  const { buildSetupPlan, runCommandPlan } = loadRunner();
-  const calls = [];
-  const capture = captureOutput();
-  const status = runCommandPlan(buildSetupPlan(repoRoot), spec => {
-    calls.push([spec.command, ...spec.args]);
-    return { status: spec.args.includes('--check') ? 17 : 0 };
-  }, { ...capture, summaryLabel: 'Test setup' });
-  assert.equal(status, 17);
-  assert.deepEqual(calls, [
-    ['node', 'scripts/build.js', '--target', 'development', '--check'],
-  ]);
-  assert.match(capture.output.stdout, /Test setup: Failed/);
 });
 
 test('every orchestration-stage failure stops later commands and returns its status', () => {

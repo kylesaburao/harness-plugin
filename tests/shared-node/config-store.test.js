@@ -13,7 +13,8 @@ class FixtureError extends Error {
 }
 const policy = {
   busyCode: 'fixture_busy', failedCode: 'fixture_lock_failed', cleanupCode: 'fixture_cleanup_failed',
-  recovery: 'fixture recovery', error: (code, condition, remedy) => new FixtureError(code, condition, remedy),
+  recovery: 'fixture recovery', acquisitionRecovery: 'fixture acquisition recovery',
+  error: (code, condition, remedy) => new FixtureError(code, condition, remedy),
 };
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'config-store-'));
@@ -25,7 +26,7 @@ function expectError(code) {
   return error => {
     assert.ok(error instanceof FixtureError, String(error));
     assert.equal(error.code, code);
-    assert.equal(error.remedy, 'fixture recovery');
+    assert.equal(error.remedy, code === 'fixture_lock_failed' ? 'fixture acquisition recovery' : 'fixture recovery');
     return true;
   };
 }
@@ -98,7 +99,7 @@ test('release reports publication state and retains a combined operation failure
   };
   for (const [published, operationFailure, pattern] of [
     [true, undefined, /configuration was saved; cannot release/],
-    [false, undefined, /: cannot release/],
+    [false, undefined, /configuration was not saved; cannot release/],
     [false, Object.assign(new Error('missing'), { code: 'fixture_unknown', condition: 'unknown entry' }),
       /operation also failed: fixture_unknown: unknown entry/],
   ]) {

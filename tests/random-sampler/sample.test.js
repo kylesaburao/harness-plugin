@@ -8,7 +8,7 @@ const script = artifactPath('skills/random-sampler/scripts/sample.mjs');
 function run(input, args = ['--json'], mode) {
   const result = spawnSync(process.execPath, [...(mode ? ['--require', path.join(__dirname, 'preload.cjs')] : []), script, ...args], {
     env: { ...process.env, SAMPLER_TEST_MODE: mode }, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-    input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', timeout: 5000,
+    input: typeof input === 'string' || Buffer.isBuffer(input) ? input : JSON.stringify(input), encoding: 'utf8', timeout: 5000,
   });
   assert.ifError(result.error);
   result.trace = (result.output[3] || '').trim().split('\n').filter(Boolean).map(JSON.parse);
@@ -84,6 +84,22 @@ test('request validation and strict operation fields', () => {
     [{ op: 'sample', values: [] }, 'invalid_count'],
     ...[-1, 1, 0.5, '0', 2 ** 53].map(count => [{ op: 'sample', values: [], count }, 'invalid_count']),
   ]) fail(run(input), code);
+});
+test('stdin rejects malformed UTF-8 and a leading BOM before drawing, preserving valid split characters', () => {
+  const request = Buffer.from('{"op":"boolean"}');
+  for (const input of [
+    Buffer.concat([Buffer.from('{"op":"choice","values":["'), Buffer.from([0xff]), Buffer.from('","B"]}')]),
+    Buffer.concat([request, Buffer.from([0xe2, 0x82])]),
+    Buffer.concat([Buffer.from('\uFEFF'), request]),
+  ]) {
+    const result = run(input, ['--json'], 'split');
+    fail(result, 'invalid_json');
+    assert.deepEqual(result.trace, []);
+  }
+  const value = '雪🌙\uFFFD';
+  const result = run({ op: 'choice', values: [value] }, ['--json'], 'split');
+  assert.deepEqual(ok(result), { op: 'choice', index: 0, value });
+  assert.deepEqual(result.trace, []);
 });
 test('integer boundaries and normal schemas', () => {
   for (const [min, maxExclusive] of [[0,0], [2,1], [0,2**48], [0,2**53], [0.5,2], [0,1.5], ['0',2], [null,2], [{valueOf:null,toString:null},2], [0,{}], [-1, 2**48]]) {
@@ -197,6 +213,11 @@ test('candidate numeric tokens survive choice, sample, and shuffle without preci
 });
 
 test('operation numeric arguments reject rounding and accept exact alternate integer notation', () => {
+  const zeros = '0'.repeat(100_000);
+  const rounded = run(`{"op":"sample","values":["a"],"count":1.${zeros}1}`, ['--json'], 'throw');
+  fail(rounded, 'invalid_count');
+  assert.deepEqual(rounded.trace, []);
+  assert.deepEqual(ok(run(`{"op":"sample","values":["a"],"count":1.${zeros}}`, ['--json'], 'throw')), { op: 'sample', indices: [0], values: ['a'] });
   for (const token of ['1.0000000000000001', '1e-400', '-1e-400', '9007199254740991.1', '1e400']) {
     for (const [request, code] of [
       [`{"op":"integer","min":${token},"maxExclusive":9007199254740991}`, 'invalid_integer_range'],

@@ -53,7 +53,10 @@ class Result(unittest.TextTestResult):
 
 
 if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.discover(sys.argv[1] if len(sys.argv) > 1 else "tests/write-asd-ste100")
+    directory = sys.argv[1] if len(sys.argv) > 1 else "tests/write-asd-ste100"
+    suite = unittest.defaultTestLoader.discover(directory)
+    if not suite.countTestCases():
+        sys.exit(f"No Python tests discovered in {directory}")
     # Keep test prints on the diagnostic stream so stdout remains a valid protocol.
     protocol = sys.stdout
     class ProtocolResult(Result):

@@ -25,7 +25,8 @@ const DISTRIBUTION_PREFIX = `${DISTRIBUTION_ROOT}/`;
 const RELEASE_SUBJECT_PREFIX = 'chore: bump version to ';
 const RELEASE_SUBJECT_PATTERN = /^chore: bump version to (\d+\.\d+\.\d+)$/;
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
-const FIXED_COMMIT_EPOCH = '946713540';
+const FIXED_COMMIT_DATE = '1999-12-31T23:59:00-08:00';
+const FIXED_COMMIT_EPOCH = String(Date.parse(FIXED_COMMIT_DATE) / 1000);
 const SOURCE_TRAILER = 'Harness-Source';
 const RUN_TRAILER = 'Harness-Release-Run';
 const MIGRATED_RELEASE_MARKER = 'scripts/check-release.js';
@@ -239,19 +240,29 @@ function commitMessage(repositoryRoot, commit)
   return trimOneLineEnding(gitText(repositoryRoot, ['show', '--no-patch', '--format=%B', commit]));
 }
 
-function commitTimestamps(repositoryRoot, commit)
+// Keep empty root parent lists and empty subjects, including the final one.
+function commitMetadata(repositoryRoot, revisions)
 {
-  const value = trimOneLineEnding(gitText(
-    repositoryRoot,
-    ['show', '--no-patch', '--format=%at%x00%ct%x00%aI%x00%cI', commit],
-  ));
-  const [authorEpoch, committerEpoch, authorIso, committerIso] = value.split('\0');
-  return {
-    authorEpoch,
-    committerEpoch,
-    authorIso,
-    committerIso,
-  };
+  const fields = gitText(repositoryRoot, [
+    'log', '-z', '--no-show-signature', '--format=%H%x00%P%x00%aI%x00%cI%x00%s', ...revisions, '--',
+  ]).split('\0');
+  if (fields.pop() !== '' || fields.length % 5 !== 0)
+  {
+    policyFailure('COMMIT_INSPECTION_FAILED', 'Git returned incomplete commit metadata',
+      'repair the repository object database and retry');
+  }
+  const records = [];
+  for (let index = 0; index < fields.length; index += 5)
+  {
+    const [commit, parentList, authorIso, committerIso, subject] = fields.slice(index, index + 5);
+    records.push({ commit, parents: parentList ? parentList.split(' ') : [], authorIso, committerIso, subject });
+  }
+  return records;
+}
+
+function hasFixedTimestamps({ authorIso, committerIso })
+{
+  return authorIso === FIXED_COMMIT_DATE && committerIso === FIXED_COMMIT_DATE;
 }
 
 function commitIdentity(repositoryRoot, commit)
@@ -282,17 +293,16 @@ function changedPathsBetween(repositoryRoot, base, head)
   ));
 }
 
-function changedPathsInCommit(repositoryRoot, commit)
+function changedPathsInRange(repositoryRoot, records)
 {
-  const parents = commitParents(repositoryRoot, commit);
-  if (parents.length === 0)
-  {
-    return splitNul(gitBuffer(
-      repositoryRoot,
-      ['diff-tree', '--root', '--no-commit-id', '-r', '-z', '--no-renames', '--name-only', commit, '--'],
-    ));
-  }
-  return changedPathsBetween(repositoryRoot, parents[0], commit);
+  // diff-tree accepts an explicit parent per input line. A merge contributes
+  // its resolution against the first parent. Roots compare to the empty tree.
+  const input = records.map(({ commit, parents }) => (
+    parents.length ? `${commit} ${parents[0]}\n` : `${commit}\n`
+  )).join('');
+  return splitNul(runGit(repositoryRoot, [
+    'diff-tree', '--stdin', '--root', '--no-commit-id', '-r', '-z', '--no-renames', '--name-only',
+  ], { input }).stdout);
 }
 
 function parseTreeRecords(buffer, label)
@@ -333,12 +343,20 @@ function treeEntries(repositoryRoot, commit, paths = ['dist', CANONICAL_PACKAGE]
   ), 'tree');
 }
 
-function protectedSignature(repositoryRoot, commit)
+function protectedSignatures(repositoryRoot)
 {
-  const entries = treeEntries(repositoryRoot, commit);
-  return [...entries.values()].map((entry) => (
-    `${entry.mode} ${entry.type} ${entry.objectId}\t${entry.name}\0`
-  )).join('');
+  const signatures = new Map();
+  return (commit) =>
+  {
+    if (!signatures.has(commit))
+    {
+      // The dist tree ID already binds every nested filename, mode and object.
+      signatures.set(commit, gitText(repositoryRoot, [
+        'ls-tree', '--full-tree', '-z', commit, '--', 'dist', CANONICAL_PACKAGE,
+      ]));
+    }
+    return signatures.get(commit);
+  };
 }
 
 // Parses `git ls-files --stage -z` output. Git never emits the malformed shapes
@@ -1078,20 +1096,12 @@ function validateReleaseRecord(repositoryRoot, revision, { requireTrailers } = {
   };
 }
 
-function firstParentCommits(repositoryRoot, head)
-{
-  return gitText(repositoryRoot, ['rev-list', '--first-parent', head])
-    .split('\n')
-    .filter(Boolean);
-}
-
 function findReleaseAnchor(repositoryRoot, head = 'HEAD', { required = false } = {})
 {
   assertCompleteHistory(repositoryRoot);
   const resolvedHead = resolveCommit(repositoryRoot, head);
-  for (const commit of firstParentCommits(repositoryRoot, resolvedHead))
+  for (const { commit, subject } of commitMetadata(repositoryRoot, ['--first-parent', resolvedHead]))
   {
-    const subject = commitSubject(repositoryRoot, commit);
     if (!subject.startsWith(RELEASE_SUBJECT_PREFIX))
     {
       continue;
@@ -1192,35 +1202,40 @@ function deriveFromRange({ subjects, paths })
   return deriveBumpLevel(subjects);
 }
 
-function releaseRange(repositoryRoot, { head = 'HEAD', requireAnchor = false } = {})
+function releaseRange(repositoryRoot, options)
+{
+  return readReleaseRange(repositoryRoot, options).range;
+}
+
+function readReleaseRange(repositoryRoot, { head = 'HEAD', requireAnchor = false } = {})
 {
   assertCompleteHistory(repositoryRoot);
   const resolvedHead = resolveCommit(repositoryRoot, head);
   const anchor = findReleaseAnchor(repositoryRoot, resolvedHead, { required: requireAnchor });
-  const arguments_ = ['rev-list', '--topo-order', resolvedHead];
-  if (anchor)
-  {
-    arguments_.push(`^${anchor.commit}`);
-  }
-  const commits = gitText(repositoryRoot, arguments_).split('\n').filter(Boolean);
-  const subjects = [];
-  const paths = [];
-  for (const commit of commits)
-  {
-    subjects.push(commitSubject(repositoryRoot, commit));
-    paths.push(...changedPathsInCommit(repositoryRoot, commit));
-  }
+  const records = commitMetadata(repositoryRoot, [
+    '--topo-order', resolvedHead, ...(anchor ? [`^${anchor.commit}`] : []),
+  ]);
+  const subjects = records.map(({ subject }) => subject);
+  const paths = changedPathsInRange(repositoryRoot, records);
   return {
-    head: resolvedHead,
-    anchor,
-    commits,
-    subjects,
-    paths,
-    level: deriveFromRange({ subjects, paths }),
+    records,
+    range: {
+      head: resolvedHead,
+      anchor,
+      commits: records.map(({ commit }) => commit),
+      subjects,
+      paths,
+      level: deriveFromRange({ subjects, paths }),
+    },
   };
 }
 
-function validateIncomingChanges(repositoryRoot, { base, head, integration = null })
+function validateIncomingChanges(repositoryRoot, options)
+{
+  return checkIncomingRange(repositoryRoot, options);
+}
+
+function checkIncomingRange(repositoryRoot, { base, head, integration = null }, metadata)
 {
   assertCompleteHistory(repositoryRoot);
   const resolvedBase = resolveCommit(repositoryRoot, base);
@@ -1251,13 +1266,21 @@ function validateIncomingChanges(repositoryRoot, { base, head, integration = nul
     }
   }
 
-  const commits = gitText(
-    repositoryRoot,
-    ['rev-list', '--topo-order', '--reverse', resolvedHead, `^${resolvedBase}`],
-  ).split('\n').filter(Boolean);
-  for (const commit of commits)
+  const records = metadata ?? commitMetadata(repositoryRoot, ['--topo-order', resolvedHead, `^${resolvedBase}`]);
+  const protectedSignature = protectedSignatures(repositoryRoot);
+  const commits = [];
+  for (const record of records.toReversed())
   {
-    const subject = commitSubject(repositoryRoot, commit);
+    const { commit, subject, parents } = record;
+    commits.push(commit);
+    if (!hasFixedTimestamps(record))
+    {
+      policyFailure(
+        'SOURCE_TIMESTAMP_MISMATCH',
+        `submitted commit ${commit} has author date ${record.authorIso} and committer date ${record.committerIso}`,
+        `set both dates to ${FIXED_COMMIT_DATE} on unpublished commits before submitting`,
+      );
+    }
     if (subject.startsWith(RELEASE_SUBJECT_PREFIX))
     {
       policyFailure(
@@ -1266,8 +1289,7 @@ function validateIncomingChanges(repositoryRoot, { base, head, integration = nul
         'recreate the change as a source-only commit with an ordinary subject',
       );
     }
-    const parents = commitParents(repositoryRoot, commit);
-    const signature = protectedSignature(repositoryRoot, commit);
+    const signature = protectedSignature(commit);
     if (parents.length === 0)
     {
       if (signature !== '')
@@ -1280,7 +1302,7 @@ function validateIncomingChanges(repositoryRoot, { base, head, integration = nul
       }
       continue;
     }
-    const inherited = parents.some((parent) => protectedSignature(repositoryRoot, parent) === signature);
+    const inherited = parents.some((parent) => protectedSignature(parent) === signature);
     if (!inherited)
     {
       const kind = parents.length > 1 ? 'merge' : 'developer';
@@ -1293,7 +1315,7 @@ function validateIncomingChanges(repositoryRoot, { base, head, integration = nul
   }
 
   const comparisonCommit = resolvedIntegration || resolvedHead;
-  if (protectedSignature(repositoryRoot, comparisonCommit) !== protectedSignature(repositoryRoot, resolvedBase))
+  if (protectedSignature(comparisonCommit) !== protectedSignature(resolvedBase))
   {
     policyFailure(
       'PROTECTED_PAIR_MISMATCH',
@@ -1598,12 +1620,8 @@ function validateCommittedRelease(repositoryRoot, { base, level, next, commit, r
       'discard the disposable attempt and rebuild one release from fresh main',
     );
   }
-  const timestamps = commitTimestamps(repositoryRoot, resolvedCommit);
-  const expectedIso = '1999-12-31T23:59:00-08:00';
-  if (timestamps.authorEpoch !== FIXED_COMMIT_EPOCH
-      || timestamps.committerEpoch !== FIXED_COMMIT_EPOCH
-      || timestamps.authorIso !== expectedIso
-      || timestamps.committerIso !== expectedIso)
+  const [metadata] = commitMetadata(repositoryRoot, ['--max-count=1', resolvedCommit]);
+  if (!hasFixedTimestamps(metadata))
   {
     policyFailure(
       'RELEASE_TIMESTAMP_MISMATCH',
@@ -1670,8 +1688,8 @@ function inspectPublication(repositoryRoot, { head = 'HEAD', runId, workflowSha,
       'run the current-main workflow',
     );
   }
-  const range = releaseRange(repositoryRoot, { head: source, requireAnchor: true });
-  validateIncomingChanges(repositoryRoot, { base: range.anchor.commit, head: source });
+  const { range, records } = readReleaseRange(repositoryRoot, { head: source, requireAnchor: true });
+  checkIncomingRange(repositoryRoot, { base: range.anchor.commit, head: source }, records);
   const entries = entriesWithBytes(repositoryRoot, treeEntries(repositoryRoot, source));
   const artifact = validateArtifactEntries(entries, `source snapshot ${source}`);
   const canonical = parseJson(requireEntry(entries, CANONICAL_PACKAGE, source).bytes, CANONICAL_PACKAGE);

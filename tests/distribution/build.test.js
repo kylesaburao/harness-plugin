@@ -216,6 +216,29 @@ test('development checks detect content, missing, extra, and mode drift without 
   }
 });
 
+test('setup and prerequisite checks reject stale helpers before probing or installing', t =>
+{
+  const root = builtFixture(t, 'development');
+  for (const file of ['setup-tests.js', 'run-tests.js'])
+  {
+    fs.copyFileSync(path.join(repositoryRoot, 'scripts', file), path.join(root, 'scripts', file));
+  }
+  const sentinel = path.join(root, 'probed');
+  write(root, '.build/harness/skills/write-asd-ste100/scripts/extract-js-comments.js',
+    `require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'ran');`);
+  write(root, '.venv/bin/python', '#!/bin/sh\nexit 0\n', 0o755);
+  for (const args of [[], ['--check']])
+  {
+    const result = spawnSync(process.execPath, ['scripts/setup-tests.js', ...args], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Development artifact is stale/);
+    assert.equal(fs.existsSync(sentinel), false);
+    assert.equal(fs.existsSync(path.join(root, '.harness-plugin')), false);
+  }
+});
+
 test('a distribution check can report expected publication drift without writing tracked output', t =>
 {
   const root = builtFixture(t, 'distribution');
@@ -256,6 +279,56 @@ test('renames, deletions, and mode changes reconcile while opaque overlays survi
     assert.equal(fs.existsSync(path.join(selected, 'shared/node/renamed.js')), false);
     build(root, { target, check: true });
   }
+});
+
+test('case-only file and nested directory renames retain the requested spelling and opaque cache', t =>
+{
+  const root = builtFixture(t, 'development');
+  const selected = artifactRoot(root, 'development');
+  const cache = path.join(selected, 'skills/write-asd-ste100/scripts/__pycache__');
+  write(cache, 'keep.pyc', 'cache');
+  fs.symlinkSync('/absent/opaque-dependency', path.join(cache, 'link'));
+  const ancestor = fs.statSync(path.dirname(cache)).ino;
+  if (!caseSensitiveTemporaryStorage())
+  {
+    fs.renameSync(path.dirname(cache), path.join(selected, 'skills/write-asd-ste100/Scripts'));
+  }
+  write(selected, 'docs/nested/page.md', 'old');
+  write(selected, 'docs/nested/stale.md', 'remove');
+  write(selected, 'guide.md', 'old');
+  write(root, 'src/harness/Docs/Nested/Page.md', 'updated');
+  write(root, 'src/harness/Guide.md', 'updated');
+  const before = snapshot(root, 'development');
+  assert.throws(() => build(root, { check: true }), /stale/);
+  assert.deepEqual(snapshot(root, 'development'), before);
+  build(root);
+  const files = inventory(selected, { overlays: true });
+  for (const name of ['Docs/Nested/Page.md', 'Guide.md'])
+  {
+    assert.equal(fs.readFileSync(files.get(name).absolute, 'utf8'), 'updated');
+    assert.ok(!files.has(name.toLowerCase()));
+  }
+  assert.ok(!fs.existsSync(path.join(selected, 'Docs/Nested/stale.md')));
+  assert.equal(fs.readFileSync(path.join(cache, 'keep.pyc'), 'utf8'), 'cache');
+  assert.ok(fs.lstatSync(path.join(cache, 'link')).isSymbolicLink());
+  assert.equal(fs.statSync(path.dirname(cache)).ino, ancestor);
+});
+
+test('a source case rename conflicting with a retained cache fails before any artifact writes', t =>
+{
+  const root = builtFixture(t, 'development');
+  const selected = artifactRoot(root, 'development');
+  const cache = path.join(selected, 'skills/write-asd-ste100/scripts/__pycache__');
+  write(cache, 'keep.pyc', 'cache');
+  fs.symlinkSync('/absent/opaque-dependency', path.join(cache, 'link'));
+  const before = snapshot(root, 'development');
+  const skills = path.join(root, 'src/harness/skills');
+  fs.renameSync(path.join(skills, 'write-asd-ste100'), path.join(skills, 'Write-asd-ste100'));
+  write(root, 'src/harness/added.md', 'must not appear');
+  assert.throws(() => build(root), /Cannot use skills\/Write-asd-ste100.*retaining local overlay/);
+  assert.deepEqual(snapshot(root, 'development'), before);
+  assert.equal(fs.readFileSync(path.join(cache, 'keep.pyc'), 'utf8'), 'cache');
+  assert.ok(fs.lstatSync(path.join(cache, 'link')).isSymbolicLink());
 });
 
 test('assembly failures and unsafe ancestors retain the prior selected artifact', t =>

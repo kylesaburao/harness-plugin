@@ -58,6 +58,15 @@ test('Node gifski reports shared ffmpeg and ffprobe preflight failures with stab
   ]);
 });
 
+test('only gifsicle needs the FFmpeg split filter', () => {
+  const realFfmpeg = require('node:child_process').spawnSync('sh', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' }).stdout.trim();
+  const fake = `#!/bin/sh\n${JSON.stringify(realFfmpeg)} "$@" | awk '$2 != "split"'\n`;
+  const missing = failuresWithCode(runWithFake(gifsicle, 'ffmpeg', fake), 'ffmpeg_capability_missing');
+  assert.deepEqual(missing.map(failure => failure.condition), ['ffmpeg is missing required filter: split']);
+  const result = runWithFake(gifski, 'ffmpeg', fake);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('Node gifski reports every missing ffprobe option', () => {
   const fake = `#!/bin/sh
 case "$*" in

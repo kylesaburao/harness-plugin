@@ -51,8 +51,13 @@ export async function verifyFinalGif(manager: ProcessManager, commands: Pick<Rea
 }
 
 function createPublicationTemp(outputDir: string, prefix: string) {
-  const file = path.join(path.resolve(outputDir), `.${prefix}-output.${crypto.randomBytes(6).toString('hex')}`);
-  try { fs.closeSync(fs.openSync(file, 'wx', 0o600)); return file; } catch { throw new RunError('publication_failed', 'could not create the destination temporary file', 'make the output directory writable and ensure it has free space'); }
+  try {
+    const file = path.join(fs.realpathSync.native(outputDir), `.${prefix}-output.${crypto.randomBytes(6).toString('hex')}`);
+    fs.closeSync(fs.openSync(file, 'wx', 0o600));
+    return file;
+  } catch {
+    throw new RunError('publication_failed', 'could not create the destination temporary file', 'make the output directory writable and ensure it has free space');
+  }
 }
 export async function publishVerified<T>(source: string, output: string, prefix: string, verify: (file: string) => Promise<T>, onTemporary: (file: string) => void = () => {}): Promise<T> {
   const temporary = createPublicationTemp(path.dirname(output), prefix);

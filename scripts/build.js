@@ -10,7 +10,7 @@ const {
   TARGETS,
   DEFAULT_TARGET,
   ASSET_EXTENSIONS,
-  isOpaqueOverlay,
+  OPAQUE_OVERLAYS,
   isAllowedJavaScriptPath,
   isLocalConfiguration,
   hasForbiddenComponent,
@@ -29,24 +29,37 @@ function directory(file) {
   if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error(`Expected a real directory: ${file}`);
 }
 
-function inventory(root, { overlays = false, missing = false } = {}) {
+const fold = name => name.normalize('NFC').toLowerCase();
+const overlayNames = new Map([...OPAQUE_OVERLAYS].map(name => [fold(name), name]));
+
+function localOverlay(root, relative) {
+  const canonical = overlayNames.get(fold(relative));
+  if (!canonical) return false;
+  if (relative === canonical) return true;
+  // An ancestor may need its spelling repaired. Only ignore the actual cache,
+  // never a separate directory with similar spelling on case-sensitive storage.
+  const expected = exists(path.join(root, canonical));
+  const actual = fs.lstatSync(path.join(root, relative));
+  return expected?.ino === actual.ino && expected.dev === actual.dev;
+}
+
+function inventory(root, { overlays = false, missing = false, folded = new Map() } = {}) {
   directory(root);
   if (!exists(root)) {
     if (missing) return new Map();
     throw new Error(`Missing tree: ${root}`);
   }
   const files = new Map();
-  const folded = new Map();
   function walk(relative) {
     for (const name of fs.readdirSync(path.join(root, relative)).sort()) {
       const key = relative ? `${relative}/${name}` : name;
       const absolute = path.join(root, key);
       const stat = fs.lstatSync(absolute);
-      const lower = key.normalize('NFC').toLowerCase();
+      const lower = fold(key);
       if (folded.has(lower)) throw new Error(`Case-colliding paths: ${folded.get(lower)} and ${key}`);
       folded.set(lower, key);
       if (stat.isSymbolicLink()) throw new Error(`Symlink is not permitted: ${absolute}`);
-      if (overlays && isOpaqueOverlay(key)) {
+      if (overlays && localOverlay(root, key)) {
         if (!stat.isDirectory()) throw new Error(`Local overlay must be a directory: ${absolute}`);
         continue;
       }
@@ -121,7 +134,7 @@ function assemble(root, stage) {
     const kind = classify(relative);
     const output = kind === 'typescript' ? outputPath(relative) : relative;
     if (output === null) continue;
-    const folded = output.normalize('NFC').toLowerCase();
+    const folded = fold(output);
     if (destinations.has(folded)) throw new Error(`Output collision: ${relative} and ${destinations.get(folded).relative}`);
     destinations.set(folded, { relative, entry, kind, output });
   }
@@ -161,10 +174,50 @@ function assemble(root, stage) {
   return candidate;
 }
 
+// A case-only rename can resolve to the old entry on disk. Correct the spelling
+// in place before deleting stale files, starting with children so each old
+// parent still exists. On case-sensitive storage the new name is absent.
+function planAliases(destination, currentNames, wantedNames, current) {
+  const renames = [];
+  const projected = new Map();
+  const files = new Map();
+  for (const [key, name] of currentNames) {
+    const wanted = wantedNames.get(key);
+    const parent = path.dirname(name);
+    let base = path.basename(name);
+    if (wanted && base !== path.basename(wanted)) {
+      const newPath = path.join(destination, parent, path.basename(wanted));
+      if (exists(newPath)) {
+        renames.push([path.join(destination, name), newPath]);
+        base = path.basename(wanted);
+      }
+    }
+    const relative = path.join(projected.get(parent) ?? parent, base);
+    projected.set(name, relative);
+    if (current.has(name)) files.set(relative, path.join(destination, relative));
+  }
+  return { renames: renames.reverse(), files };
+}
+
 function reconcile(candidate, destination) {
-  const wanted = inventory(candidate);
-  const current = inventory(destination, { overlays: true, missing: true });
-  validatePaths(current);
+  const wantedNames = new Map();
+  const currentNames = new Map();
+  const wanted = inventory(candidate, { folded: wantedNames });
+  const current = inventory(destination, { overlays: true, missing: true, folded: currentNames });
+  // Retained caches pin their ancestors' spelling even on a case-sensitive
+  // volume, where stale-file cleanup cannot remove the occupied directories.
+  for (const [key, canonical] of overlayNames) {
+    const retained = currentNames.get(key);
+    if (!retained || !localOverlay(destination, retained)) continue;
+    for (let ancestor = canonical; ancestor !== '.'; ancestor = path.dirname(ancestor)) {
+      const requested = wantedNames.get(fold(ancestor));
+      if (requested && requested !== ancestor) {
+        throw new Error(`Cannot use ${requested} while retaining local overlay ${canonical}`);
+      }
+    }
+  }
+  const { renames, files } = planAliases(destination, currentNames, wantedNames, current);
+  validatePaths(files);
   // Inspect every ancestor before any write so an unexpected file or link cannot
   // redirect publication. Existing regular files are owned by the generated tree.
   for (const name of wanted.keys()) {
@@ -173,6 +226,7 @@ function reconcile(candidate, destination) {
     const target = exists(path.join(destination, name));
     if (target && !target.isFile()) throw new Error(`Output is not a regular file: ${name}`);
   }
+  for (const [from, to] of renames) fs.renameSync(from, to);
   fs.mkdirSync(destination, { recursive: true });
   for (const [name, entry] of wanted) {
     const target = path.join(destination, name);
@@ -180,11 +234,11 @@ function reconcile(candidate, destination) {
     fs.copyFileSync(entry.absolute, target);
     fs.chmodSync(target, entry.mode);
   }
-  for (const [name, entry] of current) if (!wanted.has(name)) fs.unlinkSync(entry.absolute);
+  for (const [name, absolute] of files) if (!wanted.has(name)) fs.unlinkSync(absolute);
   function prune(relative) {
     for (const entry of fs.readdirSync(path.join(destination, relative), { withFileTypes: true })) {
       const child = relative ? `${relative}/${entry.name}` : entry.name;
-      if (isOpaqueOverlay(child)) continue;
+      if (localOverlay(destination, child)) continue;
       if (entry.isDirectory()) {
         prune(child);
         if (!fs.readdirSync(path.join(destination, child)).length) fs.rmdirSync(path.join(destination, child));

@@ -4,7 +4,7 @@
 import fs = require('node:fs');
 import os = require('node:os');
 import path = require('node:path');
-import { withDirectoryLock, writeJsonAtomic } from '../../../shared/node/config-store.js';
+import { acquireDirectoryLock, writeJsonAtomic } from '../../../shared/node/config-store.js';
 export const FAMILIES = ['luna', 'terra', 'sol', 'astra', 'haiku', 'sonnet', 'opus', 'fable'] as const;
 type ModelFamily = typeof FAMILIES[number];
 type AdvisorHost = 'codex' | 'claude';
@@ -170,24 +170,48 @@ export function applyOperation(config: AdvisorConfig, options: MutationCommand):
   }
   return validateConfig(next);
 }
-export function serialize(config: AdvisorConfig): string {
-  type Entry = { host: AdvisorHost; primary?: ModelFamily | undefined; advisor: ModelFamily; reasoning_effort?: ReasoningEffort | undefined };
-  const canonical: { schema_version: 1; defaults?: Entry[]; routes?: Entry[] } = { schema_version: 1 };
-  for (const key of ['defaults', 'routes'] as const) canonical[key] = config[key].map(entry => ({ host: entry.host,
-    ...(key === 'routes' ? { primary: entry.primary } : {}), advisor: entry.advisor,
-    ...(entry.reasoning_effort === undefined ? {} : { reasoning_effort: entry.reasoning_effort }) }))
-    .sort((a, b) => `${a.host}:${a.primary ?? ''}`.localeCompare(`${b.host}:${b.primary ?? ''}`, 'en'));
-  return `${JSON.stringify(canonical, null, 2)}\n`;
+function canonicalConfig(config: AdvisorConfig): AdvisorConfig {
+  const byKey = (a: AdvisorRoute | AdvisorDefault, b: AdvisorRoute | AdvisorDefault) =>
+    `${a.host}:${a.primary ?? ''}`.localeCompare(`${b.host}:${b.primary ?? ''}`, 'en');
+  const fields = ({ advisor, reasoning_effort }: AdvisorDefault | AdvisorRoute) =>
+    reasoning_effort === undefined ? { advisor } : { advisor, reasoning_effort };
+  return {
+    schema_version: config.schema_version,
+    defaults: config.defaults.map(entry => ({ host: entry.host, ...fields(entry) })).sort(byKey),
+    routes: config.routes.map(entry => ({ host: entry.host, primary: entry.primary, ...fields(entry) })).sort(byKey),
+  };
 }
-function saveConfig(file: string, config: AdvisorConfig) {
-  validateConfig(config);
-  writeJsonAtomic(file, serialize(config), { mode: 0o600 });
-}
-function withMutationLock<T>(file: string, mutate: () => T): T {
+function encode(config: AdvisorConfig): string { return `${JSON.stringify(config, null, 2)}\n`; }
+export function serialize(config: AdvisorConfig): string { return encode(canonicalConfig(config)); }
+
+function mutateConfig(file: string, options: MutationCommand, startWrite: () => void) {
   const lock = `${file}.lock`;
-  return withDirectoryLock(lock, { busyCode: 'config_busy', failedCode: 'config_lock_failed', cleanupCode: 'config_lock_cleanup_failed',
+  const release = options.preflight ? undefined : acquireDirectoryLock(lock, {
+    busyCode: 'config_busy', failedCode: 'config_lock_failed', cleanupCode: 'config_lock_cleanup_failed',
+    acquisitionRecovery: `Ensure ${quote(path.dirname(file))} can be created and is a writable directory, then retry.`,
     recovery: `After confirming no advisor-config mutation is running, run: rmdir ${quote(lock)}`,
-    error: (code, condition, remedy) => Object.assign(new Error(condition), { code, condition, remedy }) }, mutate);
+    error: (code, condition, remedy) => Object.assign(new Error(condition), { code, condition, remedy }),
+  });
+  let saved = false;
+  let operationFailure: unknown;
+  try {
+    const config = readConfig(file);
+    const next = canonicalConfig(applyOperation(config, options));
+    const text = encode(next);
+    const changed = serialize(config) !== text;
+    if (changed && !options.preflight) {
+      startWrite();
+      try { writeJsonAtomic(file, text, { mode: 0o600 }); }
+      catch (failure) { fail('config_write_failed', details(failure).message ?? String(failure)); }
+      saved = true;
+    }
+    return { changed, config: changed ? next : config };
+  } catch (failure) {
+    operationFailure = failure;
+    throw failure;
+  } finally {
+    release?.(saved, operationFailure);
+  }
 }
 export function main(argv: string[]) {
   const json = argv.includes('--json');
@@ -200,16 +224,7 @@ export function main(argv: string[]) {
     let report: { config: AdvisorConfig; changed?: boolean } | ResolvedAdvisorRoute | undefined;
     if (options.command === 'show') report = { config: readConfig(file) };
     else if (options.command === 'resolve') report = resolve(readConfig(file), options.host, options.primary, options.advisor, options['reasoning-effort']);
-    else {
-      const mutate = () => {
-        const config = readConfig(file);
-        const next = applyOperation(config, options);
-        const changed = serialize(config) !== serialize(next);
-        if (changed && !options.preflight) { writing = true; saveConfig(file, next); }
-        return { changed, config: next };
-      };
-      report = options.preflight ? mutate() : withMutationLock(file, mutate);
-    }
+    else report = mutateConfig(file, options, () => { writing = true; });
     const details = { configPath: file, ...report };
     const output = options.preflight ? { status: 'ready', ...details } : { result: details };
     process.stdout.write(json ? `${JSON.stringify(output)}\n` : `Report:\n${JSON.stringify(output, null, 2)}\n`);

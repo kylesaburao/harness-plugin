@@ -51,12 +51,14 @@ test('both Node entrypoints satisfy the exact help and exit-status contract for 
   }
 });
 
-test('both Node entrypoints reject missing conversion arguments with a JSON error', () => {
+test('both Node entrypoints reject missing conversion arguments and explicitly empty paths before preflight', () => {
   for (const runner of runners) {
-    const result = runEntrypoint(runner.command, path.join(skillDir, runner.file), ['--json']);
-    assert.equal(result.status, 2, runner.name);
-    assert.equal(JSON.parse(result.stderr).error.code, 'usage_error');
-    assert.equal(result.stdout, '');
+    for (const args of [[], [''], ['--preflight', ''], ['--', 'input.mov', '']]) {
+      const result = runEntrypoint(runner.command, path.join(skillDir, runner.file), ['--json', ...args], { PATH: '' });
+      assert.equal(result.status, 2, runner.name);
+      assert.equal(JSON.parse(result.stderr).error.code, 'usage_error');
+      assert.equal(result.stdout, '');
+    }
   }
 });
 

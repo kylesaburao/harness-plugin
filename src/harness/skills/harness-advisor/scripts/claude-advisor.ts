@@ -4,6 +4,7 @@ import fs = require('node:fs');
 import path = require('node:path');
 import os = require('node:os');
 import childProcess = require('node:child_process');
+import { resolveCommand } from '../../../shared/node/resolve-command.js';
 const { spawnSync } = childProcess;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 type ClaudeEffort = typeof EFFORTS[number];
@@ -190,7 +191,13 @@ function main(argv: string[])
                 'Reinstall the Harness plugin through your host plugin manager.');
         }
         const call = invocation(options, contract);
-        const probe = spawnSync(call.command, ['--version'], { encoding: 'utf8', timeout: 15000, env: call.env });
+        // Resolve relative PATH entries in the caller's directory before isolating the consultation.
+        const executable = call.env.PATH === undefined ? null : resolveCommand(call.command, call.env);
+        if (!executable)
+        {
+            fail('claude_unavailable', 'Claude CLI unavailable: no executable claude found on PATH', 'claude --version');
+        }
+        const probe = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 15000, env: call.env });
         if (probe.error || probe.status !== 0)
         {
             fail('claude_unavailable', `Claude CLI unavailable: ${probe.error?.message || probe.stderr}`, 'claude --version');
@@ -208,7 +215,7 @@ function main(argv: string[])
         {
             started = true;
             workingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-advisor-'));
-            const result = spawnSync(call.command, call.args, { input: prompt, encoding: 'utf8', env: call.env, cwd: workingDirectory, maxBuffer: 8 * 1024 * 1024 });
+            const result = spawnSync(executable, call.args, { input: prompt, encoding: 'utf8', env: call.env, cwd: workingDirectory, maxBuffer: 8 * 1024 * 1024 });
             if (result.error || result.status !== 0)
             {
                 fail('advisor_execution_failed', `Claude Advisor ${options.model} failed: ${result.error?.message || result.stderr || result.stdout}`);

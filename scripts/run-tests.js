@@ -101,7 +101,6 @@ function buildSetupPlan(repoRoot, target = 'development', home = os.homedir(), {
   const steRoot = steDependencyRoot(home);
   const python = path.join('.venv', 'bin', 'python');
   return [
-    command('verify selected artifact', 'node', ['scripts/build.js', '--target', target, '--check'], repoRoot),
     ...(steParserReady ? [] : [
       command('create ASD-STE100 comment parser directory', 'mkdir', ['-p', steRoot], repoRoot),
       command('copy ASD-STE100 comment parser manifest and lockfile', 'cp', [
@@ -139,7 +138,6 @@ function buildPrerequisitePlan(repoRoot, skipGif, target = 'development')
   const python = path.join('.venv', 'bin', 'python');
   const plan = [
     command('validate test prerequisites', 'node', ['scripts/setup-tests.js', '--target', target, '--check'], repoRoot),
-    command('verify selected artifact', 'node', ['scripts/build.js', '--target', target, '--check'], repoRoot),
     command('validate ASD-STE100 references', python, [
       path.join(steScripts, 'validate_references.py'), '--json',
     ], repoRoot),

@@ -58,13 +58,13 @@ def main(argv=None) -> int:
         print(json.dumps({"status": "ready"}) if args.json else "READY: references and terminology validated")
         return 0
     key = args.word.casefold()
-    matches = list(dictionary.by_headword.get(key, []))
-    if not matches:
-        matches = list(dictionary.approved_forms.get(key, []))
-    if not matches:
-        matches = list(dictionary.unapproved.get(key, []))
-    if args.part_of_speech:
-        matches = [entry for entry in matches if entry["part_of_speech"] == args.part_of_speech]
+    for index in (dictionary.by_headword, dictionary.approved_forms, dictionary.unapproved):
+        matches = [
+            entry for entry in index.get(key, ())
+            if not args.part_of_speech or entry["part_of_speech"] == args.part_of_speech
+        ]
+        if matches:
+            break
     unique = {
         (entry["display"], entry["part_of_speech"], entry.get("source"), entry.get("standard_page")): entry
         for entry in matches

@@ -15,7 +15,7 @@ const TARGET_EPOCH = '946713540';
 // documented in AGENTS.md ("Commit timestamps"). These tests exercise the real hook end to end,
 // in a throwaway repo, rather than re-implementing its logic.
 
-function git(cwd, args) {
+function git(cwd, args, dates = {}) {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
@@ -23,8 +23,9 @@ function git(cwd, args) {
       ...process.env,
       GIT_PAGER: 'cat',
       GIT_TERMINAL_PROMPT: '0',
-      // Deliberately not setting GIT_AUTHOR_DATE/GIT_COMMITTER_DATE here - the hook is what's
-      // supposed to fix the date after an ordinary, unadorned commit.
+      GIT_AUTHOR_DATE: undefined,
+      GIT_COMMITTER_DATE: undefined,
+      ...dates,
     },
   }).trim();
 }
@@ -107,4 +108,17 @@ test('a timestamp amendment does not absorb unrelated staged content during a pa
   assert.equal(git(dir, ['show', 'HEAD:staged-later.txt']), 'before');
   assert.equal(git(dir, ['diff', '--cached', '--name-only']), 'staged-later.txt');
   assert.equal(datesOf(dir), `${TARGET_EPOCH} ${TARGET_EPOCH}`);
+});
+
+test('an empty follow-up corrects both offsets even when the instant matches', (t) =>
+{
+  const dir = makeRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'baseline');
+  git(dir, ['add', 'a.txt']);
+  git(dir, ['commit', '-q', '-m', 'baseline']);
+  const utc = '2000-01-01T07:59:00+00:00';
+  git(dir, ['commit', '--allow-empty', '-m', 'trigger CI'], { GIT_AUTHOR_DATE: utc, GIT_COMMITTER_DATE: utc });
+  assert.equal(git(dir, ['log', '-1', '--format=%aI %cI']), '1999-12-31T23:59:00-08:00 1999-12-31T23:59:00-08:00');
+  assert.equal(git(dir, ['rev-parse', 'HEAD^{tree}']), git(dir, ['rev-parse', 'HEAD^1^{tree}']));
 });

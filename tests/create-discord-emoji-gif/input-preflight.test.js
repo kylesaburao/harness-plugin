@@ -105,21 +105,60 @@ test(`${RUNNER.name} normal runs warn before work-directory creation without cha
   assert.equal(fs.existsSync(missingTmp), false);
 });
 
-test('all input probes use absolute lexical paths while diagnoses retain spelling', async () => {
+test('one input metadata probe and one decode use absolute paths while diagnoses retain spelling', async () => {
   const shared = require(path.join(SKILL_DIR, 'scripts/node/shared'));
   const input = '-relative dir/-clip with spaces.mkv';
+  const validated = { input, inputPath: path.resolve(input) };
   const calls = [];
   const manager = { runOwned: async (task, command, args) => {
-    calls.push({ task, args });
-    return { code:0, signal:null, stderr:'', stdout: task === 'input-stream' ? '0' : '0.5' };
+    calls.push({ command, args });
+    const stdout = command === 'ffprobe' ? JSON.stringify({ streams: [{ index: 1 }], format: { duration: '0.5' } }) : '';
+    return { code: 0, signal: null, stderr: '', stdout };
   } };
-  await shared.inspectInput(manager,{ ffmpeg:'ffmpeg', ffprobe:'ffprobe' },input);
-  assert.equal(calls.length,3);
+  assert.deepEqual(await shared.inspectInput(manager, { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' }, validated), []);
+  assert.deepEqual(calls.map(call => call.command), ['ffprobe', 'ffmpeg']);
+  assert.ok(calls[0].args.includes('stream=index:format=duration'));
+  assert.ok(calls[0].args.includes('v:0'));
+  assert.ok(calls[1].args.includes('0:v:0'));
   for (const { args } of calls) assert.ok(args.includes(path.resolve(input)));
   manager.runOwned = async () => ({ code:1, signal:null, stdout:'', stderr:'invalid input' });
-  await assert.rejects(shared.inspectInput(manager,{ ffprobe:'ffprobe' },input), error => {
+  await assert.rejects(shared.inspectInput(manager,{ ffprobe:'ffprobe' },validated), error => {
     assert.equal(error.code,'input_unusable');
+    assert.equal(error.task, 'input-stream');
+    assert.equal(error.childExitCode, 1);
+    assert.equal(error.stderr, 'invalid input');
     assert.ok(error.condition.endsWith(input));
     return true;
   });
+});
+
+test('malformed metadata, missing video and decode failures preserve child evidence', async () => {
+  const shared = require(path.join(SKILL_DIR, 'scripts/node/shared'));
+  const commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' };
+  const validated = { input: 'clip.mov', inputPath: path.resolve('clip.mov') };
+  const streams = [{ index: 0 }];
+  const format = { duration: '1' };
+  const manager = stdout => ({
+    async runOwned(task, command) {
+      if (command === 'ffprobe') return { code: 0, signal: null, stderr: '', stdout };
+      return { code: null, signal: 'SIGTERM', stderr: 'decode interrupted', stdout: '' };
+    },
+  });
+  for (const report of ['{', 'null', {}, { streams: [], format }, { streams: [null], format }, { streams: [{ index: -1 }], format }, { streams: [...streams, ...streams], format }]) {
+    const stdout = typeof report === 'string' ? report : JSON.stringify(report);
+    await assert.rejects(shared.inspectInput(manager(stdout), commands, validated), {
+      code: 'input_unusable', exitCode: 2, task: 'input-stream', childExitCode: 0, childSignal: null,
+    });
+  }
+  const probe = manager(JSON.stringify({ streams, format }));
+  await assert.rejects(shared.inspectInput(probe, commands, validated), {
+    code: 'input_unusable', exitCode: 2, task: 'input-decode', childExitCode: null, childSignal: 'SIGTERM', stderr: 'decode interrupted',
+  });
+  for (const duration of [undefined, 1, '0', '-1', 'N/A', '9'.repeat(400)]) {
+    const stdout = JSON.stringify({ streams, format: { duration } });
+    const successful = { runOwned: async () => ({ code: 0, signal: null, stderr: '', stdout }) };
+    await assert.rejects(shared.inspectInput(successful, commands, validated), {
+      code: 'input_unusable', exitCode: 2, task: 'input-stream', childExitCode: 0, condition: /duration/,
+    });
+  }
 });
