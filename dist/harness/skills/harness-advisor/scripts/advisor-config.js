@@ -196,24 +196,51 @@ function applyOperation(config, options) {
     }
     return validateConfig(next);
 }
-function serialize(config) {
-    const canonical = { schema_version: 1 };
-    for (const key of ['defaults', 'routes'])
-        canonical[key] = config[key].map(entry => ({ host: entry.host,
-            ...(key === 'routes' ? { primary: entry.primary } : {}), advisor: entry.advisor,
-            ...(entry.reasoning_effort === undefined ? {} : { reasoning_effort: entry.reasoning_effort }) }))
-            .sort((a, b) => `${a.host}:${a.primary ?? ''}`.localeCompare(`${b.host}:${b.primary ?? ''}`, 'en'));
-    return `${JSON.stringify(canonical, null, 2)}\n`;
+function canonicalConfig(config) {
+    const byKey = (a, b) => `${a.host}:${a.primary ?? ''}`.localeCompare(`${b.host}:${b.primary ?? ''}`, 'en');
+    const fields = ({ advisor, reasoning_effort }) => reasoning_effort === undefined ? { advisor } : { advisor, reasoning_effort };
+    return {
+        schema_version: config.schema_version,
+        defaults: config.defaults.map(entry => ({ host: entry.host, ...fields(entry) })).sort(byKey),
+        routes: config.routes.map(entry => ({ host: entry.host, primary: entry.primary, ...fields(entry) })).sort(byKey),
+    };
 }
-function saveConfig(file, config) {
-    validateConfig(config);
-    (0, config_store_js_1.writeJsonAtomic)(file, serialize(config), { mode: 0o600 });
-}
-function withMutationLock(file, mutate) {
+function encode(config) { return `${JSON.stringify(config, null, 2)}\n`; }
+function serialize(config) { return encode(canonicalConfig(config)); }
+function mutateConfig(file, options, startWrite) {
     const lock = `${file}.lock`;
-    return (0, config_store_js_1.withDirectoryLock)(lock, { busyCode: 'config_busy', failedCode: 'config_lock_failed', cleanupCode: 'config_lock_cleanup_failed',
+    const release = options.preflight ? undefined : (0, config_store_js_1.acquireDirectoryLock)(lock, {
+        busyCode: 'config_busy', failedCode: 'config_lock_failed', cleanupCode: 'config_lock_cleanup_failed',
+        acquisitionRecovery: `Ensure ${quote(path.dirname(file))} can be created and is a writable directory, then retry.`,
         recovery: `After confirming no advisor-config mutation is running, run: rmdir ${quote(lock)}`,
-        error: (code, condition, remedy) => Object.assign(new Error(condition), { code, condition, remedy }) }, mutate);
+        error: (code, condition, remedy) => Object.assign(new Error(condition), { code, condition, remedy }),
+    });
+    let saved = false;
+    let operationFailure;
+    try {
+        const config = readConfig(file);
+        const next = canonicalConfig(applyOperation(config, options));
+        const text = encode(next);
+        const changed = serialize(config) !== text;
+        if (changed && !options.preflight) {
+            startWrite();
+            try {
+                (0, config_store_js_1.writeJsonAtomic)(file, text, { mode: 0o600 });
+            }
+            catch (failure) {
+                fail('config_write_failed', details(failure).message ?? String(failure));
+            }
+            saved = true;
+        }
+        return { changed, config: changed ? next : config };
+    }
+    catch (failure) {
+        operationFailure = failure;
+        throw failure;
+    }
+    finally {
+        release?.(saved, operationFailure);
+    }
 }
 function main(argv) {
     const json = argv.includes('--json');
@@ -232,19 +259,8 @@ function main(argv) {
             report = { config: readConfig(file) };
         else if (options.command === 'resolve')
             report = resolve(readConfig(file), options.host, options.primary, options.advisor, options['reasoning-effort']);
-        else {
-            const mutate = () => {
-                const config = readConfig(file);
-                const next = applyOperation(config, options);
-                const changed = serialize(config) !== serialize(next);
-                if (changed && !options.preflight) {
-                    writing = true;
-                    saveConfig(file, next);
-                }
-                return { changed, config: next };
-            };
-            report = options.preflight ? mutate() : withMutationLock(file, mutate);
-        }
+        else
+            report = mutateConfig(file, options, () => { writing = true; });
         const details = { configPath: file, ...report };
         const output = options.preflight ? { status: 'ready', ...details } : { result: details };
         process.stdout.write(json ? `${JSON.stringify(output)}\n` : `Report:\n${JSON.stringify(output, null, 2)}\n`);

@@ -24,7 +24,7 @@ function acquireDirectoryLock(lockPath, policy) {
         fs.mkdirSync(path.dirname(lockPath), { recursive: true });
     }
     catch (failure) {
-        throw error(policy.failedCode, `${lockPath}: cannot prepare configuration directory: ${message(failure)}`, recovery);
+        throw error(policy.failedCode, `${lockPath}: cannot prepare configuration directory: ${message(failure)}`, policy.acquisitionRecovery);
     }
     try {
         fs.mkdirSync(lockPath);
@@ -33,7 +33,7 @@ function acquireDirectoryLock(lockPath, policy) {
         if (field(failure, 'code') === 'EEXIST') {
             throw error(policy.busyCode, `${lockPath}: another mutation holds the configuration lock. Retry after it finishes; an interrupted writer requires manual recovery.`, recovery);
         }
-        throw error(policy.failedCode, `${lockPath}: cannot acquire configuration lock: ${message(failure)}`, recovery);
+        throw error(policy.failedCode, `${lockPath}: cannot acquire configuration lock: ${message(failure)}`, policy.acquisitionRecovery);
     }
     let identity;
     try {
@@ -41,7 +41,7 @@ function acquireDirectoryLock(lockPath, policy) {
     }
     catch (failure) {
         // Without an identity it is unsafe to remove this directory.
-        throw error(policy.cleanupCode, `${lockPath}: cannot establish acquired lock ownership: ${message(failure)}`, recovery);
+        throw error(policy.cleanupCode, `${lockPath}: configuration was not saved; cannot establish acquired lock ownership: ${message(failure)}`, recovery);
     }
     return (published, operationFailure) => {
         try {
@@ -53,7 +53,8 @@ function acquireDirectoryLock(lockPath, policy) {
         }
         catch (failure) {
             const state = published === true ? 'configuration was saved; '
-                : published === 'unknown' && operationFailure === undefined ? 'operation completed and configuration may already be published; ' : '';
+                : published === false ? 'configuration was not saved; '
+                    : published === 'unknown' && operationFailure === undefined ? 'operation completed and configuration may already be published; ' : '';
             const previous = operationFailure === undefined ? ''
                 : `; operation also failed: ${field(operationFailure, 'code') || 'internal_error'}: ${field(operationFailure, 'condition') || message(operationFailure)}`;
             throw error(policy.cleanupCode, `${lockPath}: ${state}cannot release configuration lock: ${message(failure)}${previous}`, recovery);

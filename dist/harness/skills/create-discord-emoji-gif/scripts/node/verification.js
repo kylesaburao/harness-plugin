@@ -65,8 +65,8 @@ async function verifyFinalGif(manager, commands, file, expected) {
     return { dimensions, frameCount: Number(frames), duration, bytes, digest, loop };
 }
 function createPublicationTemp(outputDir, prefix) {
-    const file = path.join(path.resolve(outputDir), `.${prefix}-output.${crypto.randomBytes(6).toString('hex')}`);
     try {
+        const file = path.join(fs.realpathSync.native(outputDir), `.${prefix}-output.${crypto.randomBytes(6).toString('hex')}`);
         fs.closeSync(fs.openSync(file, 'wx', 0o600));
         return file;
     }

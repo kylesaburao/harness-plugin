@@ -80,7 +80,7 @@ async function checkCommonPreflight(manager, backend, platform = process.platfor
     }
     if (commands.ffmpeg) {
         const groups = [
-            ['filter', backend === 'gifski' ? ['fps', 'scale', 'format', 'setpts', 'libvmaf'] : ['fps', 'scale', 'format', 'palettegen', 'paletteuse', 'setpts', 'libvmaf']],
+            ['filter', backend === 'gifski' ? ['fps', 'scale', 'format', 'setpts', 'libvmaf'] : ['fps', 'scale', 'format', 'split', 'palettegen', 'paletteuse', 'setpts', 'libvmaf']],
             ['encoder', backend === 'gifski' ? ['rawvideo', 'ffv1'] : ['rawvideo', 'ffv1', 'gif']],
             ['decoder', backend === 'gifski' ? ['rawvideo', 'ffv1', 'gif'] : ['rawvideo', 'ffv1', 'gif']],
             ['muxer', backend === 'gifski' ? ['yuv4mpegpipe', 'matroska', 'null'] : ['nut', 'matroska', 'gif', 'null']],

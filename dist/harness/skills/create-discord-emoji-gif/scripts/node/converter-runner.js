@@ -25,8 +25,8 @@ async function runConverter({ argv, env, backend, defaultScriptName, workPrefix,
             return 0;
         }
         const config = shared.readConfiguration(env, backend);
-        if (argumentsParsed.positional[0])
-            shared.validateInput(argumentsParsed.positional[0]);
+        const [input, requested] = argumentsParsed.positional;
+        const validated = input === undefined ? undefined : shared.validateInput(input);
         manager = new process_manager_js_1.ProcessManager();
         uninstall = manager.installSignalHandlers(() => { });
         const preflight = backend === 'gifski'
@@ -37,13 +37,13 @@ async function runConverter({ argv, env, backend, defaultScriptName, workPrefix,
             throw preflightFailure;
         const commands = shared.requireReadyCommands(preflight, backend);
         let warnings = [];
-        if (argumentsParsed.positional[0])
-            warnings = await shared.inspectInput(manager, commands, argumentsParsed.positional[0]);
+        if (validated)
+            warnings = await shared.inspectInput(manager, commands, validated);
         if (argumentsParsed.preflight) {
             ready = { preflight, warnings };
         }
         else {
-            const outputState = shared.validateOutput(argumentsParsed.positional[0], argumentsParsed.positional[1], config.gifSize);
+            const outputState = shared.validateOutput(validated, requested, config.gifSize);
             shared.emitWarnings(warnings, parsed.json);
             let workDir;
             try {
@@ -52,7 +52,7 @@ async function runConverter({ argv, env, backend, defaultScriptName, workPrefix,
             catch {
                 throw new shared.StartupError('work_directory_unusable', `could not create a work directory under ${env.TMPDIR || os.tmpdir()}`, 'set TMPDIR to a writable local directory and try again');
             }
-            state = { ...outputState, input: argumentsParsed.positional[0], inputPath: path.resolve(argumentsParsed.positional[0]), config, manager, commands, workDir, outputTemp: '', json: parsed.json, scriptName };
+            state = { ...outputState, ...validated, config, manager, commands, workDir, outputTemp: '', json: parsed.json, scriptName };
             payload = await convert(state);
         }
     }

@@ -11,7 +11,7 @@ const helpCommand = `node ${quote(fileURLToPath(import.meta.url))} --help`;
 const runtimeRemedy = 'Install supported Node.js with: brew install node@24 && export PATH="$(brew --prefix node@24)/bin:$PATH" (macOS), or nvm install 24 && nvm use 24 (Linux with nvm).';
 const usage = `Usage: sample.mjs [--help | -h | --preflight] [--json]
 
-Read one complete JSON object from stdin, then output {"result":{...}} holding:
+Read one UTF-8 JSON object without a BOM from stdin, then output {"result":{...}} holding:
   integer: {"op":"integer","min":1,"maxExclusive":101} -> op, value
     Safe integer endpoints, min inclusive, maxExclusive exclusive.
     Require 0 < maxExclusive - min < 2^48.
@@ -78,7 +78,11 @@ function exactInteger(value) {
     const digits = (whole + fraction).replace(/^0+/, '');
     if (!digits)
         return number;
-    const significant = digits.replace(/0+$/, '');
+    // Scan once even when a long run of zeros ends in a nonzero digit.
+    let end = digits.length;
+    while (digits[end - 1] === '0')
+        end--;
+    const significant = digits.slice(0, end);
     const shift = BigInt(exponent) - BigInt(fraction.length) + BigInt(digits.length - significant.length);
     if (shift < 0n || shift > 16n || significant.length > 16)
         return NaN;
@@ -87,11 +91,16 @@ function exactInteger(value) {
 async function requestFromStdin() {
     let text = '';
     try {
-        process.stdin.setEncoding('utf8');
+        // Leave a leading BOM in the text so JSON.parse still rejects it.
+        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
         for await (const chunk of process.stdin)
-            text += chunk;
+            text += decoder.decode(chunk, { stream: true });
+        text += decoder.decode();
     }
     catch (error) {
+        if (field(error, 'code') === 'ERR_ENCODING_INVALID_ENCODED_DATA') {
+            invalid('invalid_json', 'stdin is not valid UTF-8.', 'Encode the complete JSON request as UTF-8.');
+        }
         invalid('input_read_failed', `Could not read stdin: ${message(error)}`, 'Provide the complete JSON request through readable stdin.');
     }
     if (!text.trim())

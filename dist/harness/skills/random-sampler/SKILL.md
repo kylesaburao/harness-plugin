@@ -26,8 +26,9 @@ Invoke the bundled `scripts/sample.mjs` directly. Dispatch the normal operation 
 a separate probe. Reserve standalone `--preflight --json` for explicit readiness checks;
 it prints one line, `{"status":"ready","node":"...","crypto":"available"}`.
 
-Serialize one complete JSON request through stdin, using a tool's direct stdin
-facility or a quoted heredoc whose delimiter is absent from the serialized payload.
+Send one complete UTF-8 JSON request without a byte order mark through stdin,
+using a tool's direct stdin facility or a quoted heredoc whose delimiter is
+absent from the serialized payload.
 Never generate sampling code or interpolate candidate strings into shell code.
 Replace `<SKILL_DIR>` as specified above:
 
